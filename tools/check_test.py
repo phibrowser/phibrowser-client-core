@@ -257,6 +257,36 @@ class PythonTestsTest(RepoTest):
         self.assertEqual(failed, ["pytests"])
         self.assertIn("tools/t_test.py: ran no test", out)
 
+
+class HookEnvironmentTest(RepoTest):
+    """git exports GIT_DIR, GIT_INDEX_FILE and more to a hook. The test
+    files must not inherit them: their git calls are for repositories of
+    their own and would act on the repository being committed to."""
+
+    def test_the_tool_tests_leave_the_repository_of_the_hook_alone(self):
+        # Real tool tests, which make and configure repositories. Not this
+        # file: it would run itself without end.
+        for name in ("install-hooks.py", "install_hooks_test.py",
+                     "resync.py", "resync_test.py"):
+            shutil.copy(os.path.join(check.REPO, "tools", name),
+                        os.path.join(self.dir, "tools", name))
+        self.add()
+        before = (self.read(".git/config"), self.read(".git/index"))
+        git_dir = os.path.join(self.dir, ".git")
+        # The temporary repository stands for the one being committed to,
+        # never the checkout these tests run in.
+        with mock.patch.dict(os.environ, {
+                "GIT_DIR": git_dir,
+                "GIT_COMMON_DIR": git_dir,
+                "GIT_INDEX_FILE": os.path.join(git_dir, "index"),
+                "GIT_WORK_TREE": self.dir,
+                "GIT_PREFIX": ""}):
+            count, findings = check.check_pytests(self.dir, None)
+        self.assertEqual((count, findings), (3, ""))
+        self.assertEqual(
+            (self.read(".git/config"), self.read(".git/index")), before)
+
+
 USE_AFTER_MOVE = """
 #include <string>
 #include <utility>

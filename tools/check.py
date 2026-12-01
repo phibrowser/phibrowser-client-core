@@ -33,7 +33,8 @@ Fast checks:
   ascii      every file written here is ASCII.
   pyflakes   pyflakes on every .py written here.
   pytests    every *_test.py written here passes and runs at least one
-             test.
+             test. They are started without the variables that tie git to
+             one repository, which git sets for a hook.
 
 Full adds:
 
@@ -148,14 +149,15 @@ class Unusable(Exception):
 TIMEOUT = 1800  # Seconds; the slowest step is a build from nothing.
 
 
-def run_tool(command, cwd):
-    """(exit status, output) of |command|, which gets no standard input. A
-    command that cannot start or does not end in TIMEOUT gives status 1 and
+def run_tool(command, cwd, env=None):
+    """(exit status, output) of |command|, which gets no standard input and
+    the environment |env| (None: this process's). A command that cannot
+    start or does not end in TIMEOUT gives status 1 and
     the error; one that fails without a word gives its exit status as its
     output, so a failure is never empty."""
     try:
         result = subprocess.run(command, cwd=cwd, capture_output=True,
-                                text=True, errors="replace",
+                                text=True, errors="replace", env=env,
                                 stdin=subprocess.DEVNULL, timeout=TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as error:
         return 1, "%s\n" % error
@@ -198,13 +200,27 @@ def check_pyflakes(repo, tools):
     return len(paths), output if status else ""
 
 
+def env_without_git_repository():
+    """This process's environment without the variables that tie git to one
+    repository. git exports some of them to a hook (GIT_DIR, GIT_INDEX_FILE),
+    and they win over -C and over the directory git runs in."""
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"],
+                           check=True, capture_output=True,
+                           text=True).stdout.split()
+    return {name: value for name, value in os.environ.items()
+            if name not in names}
+
+
 def check_pytests(repo, tools):
-    """Every *_test.py written here, each as its own process."""
+    """Every *_test.py written here, each as its own process. The tests make
+    repositories of their own, so none inherits the repository of the hook
+    that runs this check; the other checks keep it."""
     del tools
     paths = [p for p in own_files(repo) if p.endswith("_test.py")]
+    env = env_without_git_repository()
     with concurrent.futures.ThreadPoolExecutor(len(paths) or 1) as pool:
         results = list(pool.map(
-            lambda path: run_tool([sys.executable, path], repo), paths))
+            lambda path: run_tool([sys.executable, path], repo, env), paths))
     findings = []
     for path, (status, output) in zip(paths, results):
         ran = re.search(r"^Ran (\d+) tests? in ", output, re.M)
