@@ -12,6 +12,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -184,6 +185,150 @@ void TestAnUnusableRootFails() {
   CHECK(!store.is_open());
 }
 
+// --- A deleted profile's rows
+// --------------------------------------------------
+
+// What DeleteProfileRowCascade leaves: (kind, profile, Space, title) of
+// every row, read from a new object (so from disk), and the profile rows.
+struct Left {
+  std::vector<std::string> tabs;
+  std::vector<std::string> profiles;
+  bool operator==(const Left&) const = default;
+};
+
+Left Read(LocalStore& store) {
+  Left left;
+  for (const auto& [guid, tab] : store.tabs()) {
+    left.tabs.push_back(std::to_string(static_cast<int>(tab.type)) + "|" +
+                        tab.profile_id.value_or("-") + "|" +
+                        tab.space_id.value_or("-") + "|" + tab.title);
+  }
+  std::sort(left.tabs.begin(), left.tabs.end());
+  for (const auto& [id, profile] : store.profiles()) {
+    left.profiles.push_back(id);
+  }
+  return left;
+}
+
+Left ReadAgain(const std::string& root) {
+  LocalStore store;
+  CHECK(phi_client::port::OpenAccountStore(store, root,
+                                           phi_client::port::kGuestAccountId) ==
+        LocalStore::OpenResult::kOk);
+  return Read(store);
+}
+
+std::string Pin(LocalStore& store,
+                const std::string& profile,
+                const std::string& space,
+                const std::string& title) {
+  LocalStore::PinCreate pin;
+  pin.url = "https://example.com/" + title;
+  pin.title = title;
+  pin.profile_id = profile;
+  pin.space_id = space;
+  const std::string guid = store.CreatePin(pin);
+  CHECK(!guid.empty());
+  return guid;
+}
+
+// Mac deleteProfileRowCascadeThrowing: the profile's pinned rows that have
+// no Space (the active rows of the Profile scope, and the backup and dormant
+// rows other scopes keep in that shape) and its profile row go, in one
+// write; another profile's rows, rows with a Space, bookmarks and the rest
+// stay. A second call and an unknown id change nothing. The default profile
+// is refused.
+void TestDeletingAProfilesRows() {
+  const std::string root = TempDir("profile_rows") + "/Phi";
+  {
+    LocalStore store;
+    CHECK(phi_client::port::OpenAccountStore(
+              store, root, phi_client::port::kGuestAccountId) ==
+          LocalStore::OpenResult::kOk);
+    CHECK(store.EnsureDefaultSpace("Default"));
+    CHECK(store.CreateSpace("work", "Work", "Work", "#112233", "icon-work"));
+    // Under the Profile scope (the default): the active rows of three
+    // profiles; "Gone" has no Space.
+    Pin(store, "Default", "default-space", "d1");
+    Pin(store, "Work", "work", "w1");
+    Pin(store, "Gone", "", "g1");
+    Pin(store, "Gone", "", "g2");
+    // To Space: Gone's rows stay as dormant rows of that shape, the others
+    // as Profile backups; each Space gets its copies.
+    CHECK(store.ChangePinScope(phi_client::store::PinScope::kSpace, "", ""));
+    Pin(store, "Work", "work", "w2");
+    CHECK(!store
+               .CreateFolder("Work", "work", std::nullopt, std::nullopt,
+                             "Reading")
+               .empty());
+    // Rows of the same profile that have a Space stay, whatever their kind.
+    CHECK(store.CreateSpace("gone", "Gone", "Gone", "#445566", "icon-gone"));
+    Pin(store, "Gone", "gone", "g3");
+    CHECK(
+        !store.CreateFolder("Gone", "gone", std::nullopt, std::nullopt, "Kept")
+             .empty());
+    CHECK(store.UpsertProfileDisplayNames(
+        {{"Default", "Person 1"}, {"Work", "Work"}, {"Gone", "Gone"}}));
+  }
+  Left before = ReadAgain(root);
+  // What has to go: Gone's pinned rows without a Space, and its profile.
+  Left expected;
+  for (const std::string& row : before.tabs) {
+    if (row.rfind("1|Gone|-|", 0) != 0) {
+      expected.tabs.push_back(row);
+    }
+  }
+  CHECK(expected.tabs.size() == before.tabs.size() - 2);
+  for (const std::string& id : before.profiles) {
+    if (id != "Gone") {
+      expected.profiles.push_back(id);
+    }
+  }
+  CHECK(expected.profiles.size() == before.profiles.size() - 1);
+  {
+    LocalStore store;
+    CHECK(phi_client::port::OpenAccountStore(
+              store, root, phi_client::port::kGuestAccountId) ==
+          LocalStore::OpenResult::kOk);
+    int changes = 0;
+    store.set_on_rows_changed([&changes] { ++changes; });
+    CHECK(store.DeleteProfileRowCascade("Gone"));
+    CHECK(changes == 1);
+    CHECK(Read(store) == expected);
+    // Idempotent, and an unknown id is no error: nothing changes.
+    CHECK(store.DeleteProfileRowCascade("Gone"));
+    CHECK(store.DeleteProfileRowCascade("Nobody"));
+    CHECK(changes == 1);
+    // The default profile is never deleted this way.
+    CHECK(!store.DeleteProfileRowCascade("Default"));
+  }
+  CHECK(ReadAgain(root) == expected);
+  // Under the Profile scope the deleted profile's active rows go: a change
+  // to App merges what is left, without them.
+  {
+    LocalStore store;
+    CHECK(phi_client::port::OpenAccountStore(
+              store, root, phi_client::port::kGuestAccountId) ==
+          LocalStore::OpenResult::kOk);
+    CHECK(store.ChangePinScope(phi_client::store::PinScope::kProfile, "", ""));
+    Pin(store, "Late", "", "l1");
+    CHECK(store.DeleteProfileRowCascade("Late"));
+    CHECK(store.ChangePinScope(phi_client::store::PinScope::kApp, "", ""));
+    std::vector<std::string> app;
+    for (const Tab* t : store.ActivePins("Default", "default-space")) {
+      app.push_back(t->title);
+    }
+    // The other profiles' records (and those of the Space "gone") are there.
+    CHECK(std::count(app.begin(), app.end(), "d1") == 1);
+    CHECK(std::count(app.begin(), app.end(), "w2") == 1);
+    CHECK(std::count(app.begin(), app.end(), "l1") == 0);
+    CHECK(!store.FindProfile("Late"));
+  }
+  // A store that is not open refuses.
+  LocalStore closed;
+  CHECK(!closed.DeleteProfileRowCascade("Gone"));
+}
+
 // --- The manifest, against the imported store's own handling
 // --------------------
 
@@ -261,6 +406,7 @@ void TestPrepareManifestAgreesWithTheImportedStore() {
 int main() {
   TestSpacePinBookmarkAndFolderSurviveAReopen();
   TestAnUnusableRootFails();
+  TestDeletingAProfilesRows();
   TestPrepareManifestAgreesWithTheImportedStore();
   if (g_failures != 0) {
     std::fprintf(stderr, "store_usable_test: %d of %d checks failed\n",

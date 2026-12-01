@@ -803,6 +803,9 @@ bool LocalStore::Flush() {
                        .Text(r.merge_partner_sync_id)
                        .Run();
   }
+  for (const std::string& id : dirty_.profiles_deleted) {
+    ok = ok && DeleteWhere(db_, "DELETE FROM profile WHERE profileId = ?", id);
+  }
   for (const std::string& id : dirty_.profiles) {
     const auto it = profiles_.find(id);
     if (!ok || it == profiles_.end()) {
@@ -3160,6 +3163,27 @@ bool LocalStore::DeleteSpaceCascade(const std::string& space_id,
     }
   }
   DeleteSpace(space_id);
+  return Flush();
+}
+
+bool LocalStore::DeleteProfileRowCascade(const std::string& profile_id) {
+  if (!db_ || profile_id == kDefaultProfileId) {
+    return false;
+  }
+  std::vector<std::string> doomed;
+  for (const auto& [guid, tab] : tabs_) {
+    if (tab.type == RowType::kPinnedTab && tab.profile_id == profile_id &&
+        !tab.space_id) {
+      doomed.push_back(guid);
+    }
+  }
+  for (const std::string& guid : doomed) {
+    DeleteTab(guid);
+  }
+  if (profiles_.erase(profile_id)) {
+    dirty_.profiles.erase(profile_id);
+    dirty_.profiles_deleted.insert(profile_id);
+  }
   return Flush();
 }
 

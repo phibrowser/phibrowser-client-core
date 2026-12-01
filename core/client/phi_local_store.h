@@ -488,6 +488,14 @@ class LocalStore {
   // soft-deleted on a user delete (sync publishes their tombstones) and
   // hard-deleted on a retention purge.
   bool DeleteSpaceCascade(const std::string& space_id, bool user_intent);
+  // deleteProfileRowCascadeThrowing, after the Chromium profile was deleted:
+  // in one write, the profile's pinned rows that have no Space (the active
+  // rows of the Profile scope, and the backup and dormant rows other scopes
+  // keep in that shape) and its profile row. Idempotent: an id with no rows
+  // is no error. Refused for the default profile and on a closed store. The
+  // Mac also purges the profile's Spaces that sync hid (hiddenSpaceIds);
+  // that belongs to sync and is not done here.
+  bool DeleteProfileRowCascade(const std::string& profile_id);
   // reorderSpacesBody: sortOrder = position; no updatedDate.
   bool ReorderSpaces(const std::vector<std::string>& ordered_space_ids);
 
@@ -657,12 +665,13 @@ class LocalStore {
     std::set<std::string> tabs, tabs_deleted;
     std::set<std::string> spaces, spaces_deleted;
     std::set<std::string> rules, rules_deleted;
-    std::set<std::string> profiles;
+    std::set<std::string> profiles, profiles_deleted;
     bool settings = false;
     bool empty() const {
       return tabs.empty() && tabs_deleted.empty() && spaces.empty() &&
              spaces_deleted.empty() && rules.empty() &&
-             rules_deleted.empty() && profiles.empty() && !settings;
+             rules_deleted.empty() && profiles.empty() &&
+             profiles_deleted.empty() && !settings;
     }
   } dirty_;
 };
