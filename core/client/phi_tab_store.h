@@ -104,13 +104,17 @@ class PhiTabStore {
       const std::string& profile_id,
       const std::string& space_id,
       PhiFaviconForm favicons = PhiFaviconForm::kBase64) const;
+  // `guid` empty mints one. A caller-chosen guid lets an import find its
+  // rows again on a rerun; a guid already in the store is refused (empty
+  // return), as is any other write error.
   std::string AddPinned(const std::string& profile_id,
                         const std::string& space_id,
                         const std::string& title,
                         const std::string& url,
                         const std::string& favicon_base64,
                         int favicon_width,
-                        int favicon_height);
+                        int favicon_height,
+                        const std::string& guid = std::string());
 
   // Bookmarks directly under `parent_guid` ("" = the Space's root).
   std::vector<PhiRow> BookmarksFor(
@@ -123,6 +127,7 @@ class PhiTabStore {
       const std::string& profile_id,
       const std::string& space_id,
       PhiFaviconForm favicons = PhiFaviconForm::kBase64) const;
+  // `guid`: as for AddPinned.
   std::string AddBookmark(const std::string& profile_id,
                           const std::string& space_id,
                           const std::string& parent_guid,
@@ -132,20 +137,26 @@ class PhiTabStore {
                           const std::string& favicon_base64,
                           int favicon_width,
                           int favicon_height,
-                          store::Source source = store::Source::kPhi);
+                          store::Source source = store::Source::kPhi,
+                          const std::string& guid = std::string());
 
   // Removes a cell (both rows of a pinned pair) or a bookmark with its
   // subtree.
   bool Remove(const std::string& guid);
   bool Contains(const std::string& guid) const;
   // Sets (or with an empty url_b clears) a cell's second pane. For a pin
-  // that creates, updates or deletes the partner row.
+  // that creates, updates or deletes the partner row. `partner_guid`, for a
+  // pin with no partner yet: the new partner row's guid (empty mints one);
+  // an unlinked pin right after it with that guid becomes the partner
+  // instead, taking this call's url, title and favicon, so an interrupted
+  // import can finish its pair.
   bool SetRowSecondary(const std::string& guid,
                        const std::string& url_b,
                        const std::string& title_b,
                        const std::string& favicon_b_base64 = std::string(),
                        int favicon_b_width = 0,
-                       int favicon_b_height = 0);
+                       int favicon_b_height = 0,
+                       const std::string& partner_guid = std::string());
   // Sets the panes after the second of a split cell (`favicon_base64`
   // filled, at most two), or with none clears them. False for a cell that
   // has no second pane.
