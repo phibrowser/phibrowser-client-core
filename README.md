@@ -54,7 +54,7 @@ through a re-sync. The Windows client has no copy any more, so:
 
 | Path | Contents | Origin |
 |---|---|---|
-| `core/client/` | the sync engine and the local store (42 files, 26,118 lines) | Windows `client/` |
+| `core/client/` | the sync engine and the local store (44 files, 26,994 lines) | Windows `client/` |
 | `core/client/compat/` | the `base/` stand-ins they include (10 files) | Windows `client/compat/` |
 | `third_party/sqlite/` | SQLite 3.53.4 amalgamation | Windows `third_party/sqlite/` |
 | `third_party/boringssl/` | BoringSSL, crypto only | Windows `third_party/boringssl/` |

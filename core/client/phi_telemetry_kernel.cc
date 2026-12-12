@@ -37,24 +37,31 @@ bool IsPrivateHost(std::string_view host) {
   if (host == "localhost") {
     return true;
   }
-  int octets[4] = {};
-  for (int& octet : octets) {
+  // Takes the next dotted number off `host` (the last one when `last`), or
+  // nullopt when `host` does not start with one.
+  auto next_octet = [&host](bool last) -> std::optional<int> {
     const size_t dot = host.find('.');
-    const bool last = &octet == &octets[3];
     if (last != (dot == std::string_view::npos)) {
-      return false;  // A name, not a literal: it could resolve anywhere.
+      return std::nullopt;  // A name, not a literal: it could resolve anywhere.
     }
     const std::string_view digits = host.substr(0, last ? host.size() : dot);
     const std::optional<int> value = ParseDigits(digits);
     if (digits.size() > 3 || !value || *value > 255) {
-      return false;
+      return std::nullopt;
     }
-    octet = *value;
     host = last ? std::string_view() : host.substr(dot + 1);
+    return value;
+  };
+  // Named, not an array: the Windows client's compiler refuses the indexing.
+  const std::optional<int> a = next_octet(false);
+  const std::optional<int> b = a ? next_octet(false) : std::nullopt;
+  const std::optional<int> c = b ? next_octet(false) : std::nullopt;
+  const std::optional<int> d = c ? next_octet(true) : std::nullopt;
+  if (!d) {
+    return false;
   }
-  return octets[0] == 127 || octets[0] == 10 ||
-         (octets[0] == 172 && octets[1] >= 16 && octets[1] < 32) ||
-         (octets[0] == 192 && octets[1] == 168);
+  return *a == 127 || *a == 10 || (*a == 172 && *b >= 16 && *b < 32) ||
+         (*a == 192 && *b == 168);
 }
 
 // The wall-clock times the kernel writes: from the Unix epoch to the end of
@@ -68,6 +75,26 @@ int64_t SpoolTime(const base::DictValue& row) {
              ? static_cast<int64_t>(ts)
              : 0;
 }
+
+// Whether the spool row of an event with these properties can be written:
+// no binary value, no nesting past the JSON writer's limit.
+bool Writable(const base::DictValue& properties) {
+  base::DictValue row;
+  row.Set("properties", properties.Clone());
+  base::ListValue rows;
+  rows.Append(std::move(row));
+  base::DictValue body;
+  body.Set("batch", std::move(rows));
+  return base::WriteJson(body).has_value();
+}
+
+// The analytics service's own events ($identify, $pageview, ...): never
+// recorded by a module (the Mac client's ChromiumAnalyticsRelay drops them).
+bool Reserved(std::string_view name) {
+  return name.starts_with("$");
+}
+
+constexpr std::string_view kIdentifyEvent = "$identify";
 
 // `value` in decimal, padded with zeros to `width` digits.
 std::string Padded(int64_t value, size_t width) {
@@ -162,11 +189,15 @@ bool EndpointAllowed(std::string_view url) {
 Kernel::Kernel(Config config,
                Options options,
                base::DictValue sender_properties,
-               Identity identity)
+               Identity identity,
+               int64_t now_ms)
     : config_(std::move(config)),
       options_(std::move(options)),
       sender_properties_(std::move(sender_properties)),
-      identity_(std::move(identity)) {}
+      identity_(std::move(identity)),
+      // Windows: RunUploadLoop's first wait is the idle one.
+      deadline_ms_(now_ms + options_.idle_flush_ms),
+      last_now_ms_(now_ms) {}
 
 Kernel::~Kernel() = default;
 
@@ -182,18 +213,28 @@ void Kernel::LoadSpool(std::string_view text) {
   }
   for (const base::Value& value : *rows) {
     const base::DictValue* row = value.GetIfDict();
-    const std::string* name = row ? row->FindString("event") : nullptr;
-    if (!name || name->empty()) {
+    if (!row) {
       continue;
     }
     Event event;
-    event.name = *name;
     if (const std::string* module = row->FindString("module")) {
       event.module = *module;
     }
+    if (const std::string* name = row->FindString("event")) {
+      event.name = *name;
+    }
     event.unix_ms = SpoolTime(*row);
+    // Filtered before a nameless row is skipped, as Windows does, so that
+    // the count of removed properties is the same.
     if (const base::DictValue* properties = row->FindDict("properties")) {
-      event.properties = Filter(event.module, *properties);
+      event.properties = Filter(event.module, event.name, *properties);
+    }
+    if (event.name.empty()) {
+      continue;
+    }
+    if (Reserved(event.name) && event.name != kIdentifyEvent) {
+      ++stats_.dropped;  // As Record refuses it.
+      continue;
     }
     // A Windows spool has no per-row id: its rows go under the current one.
     const std::string* distinct_id = row->FindString("distinct_id");
@@ -209,22 +250,30 @@ void Kernel::Record(std::string_view module,
                     const base::DictValue& properties,
                     int64_t unix_ms) {
   // Windows: RecordEvent. The allow-list runs before the event is queued, so
-  // a key off the list never reaches the spool on disk.
+  // a key off the list never reaches the spool on disk. Without consent in
+  // kGatesEvents the event is dropped, not counted, as Windows does.
+  if (!Accepting()) {
+    return;
+  }
+  if (Reserved(name)) {
+    ++stats_.dropped;
+    return;
+  }
   Event event;
   event.module = std::string(module);
   event.name = std::string(name);
-  event.properties = Filter(module, properties);
+  event.properties = Filter(module, name, properties);
   event.unix_ms = unix_ms;
   event.distinct_id = identity_.distinct_id;
   Enqueue(std::move(event));
+  wake_pending_ = true;
 }
 
-std::string Kernel::BatchBody() const {
+std::optional<std::string> Kernel::BatchBody(size_t count) const {
   // Windows: BuildBatchBody, the one place a collector's ingest shape lives.
   const bool posthog = config_.format == "posthog";
   base::ListValue rows;
-  const size_t count = std::min(queue_.size(), options_.batch_events);
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; i < count && i < queue_.size(); ++i) {
     const Event& event = queue_[i];
     base::DictValue row;
     if (posthog) {
@@ -248,13 +297,196 @@ std::string Kernel::BatchBody() const {
     body.Set("api_key", config_.key);
   }
   body.Set("batch", std::move(rows));
-  return base::WriteJson(body).value_or(std::string());
+  return base::WriteJson(body);
+}
+
+void Kernel::SetConsent(bool enabled, int64_t now_ms) {
+  Now(now_ms);
+  if (options_.consent_mode == ConsentMode::kGatesIdentity) {
+    consent_ = enabled;  // The host gates Identify by it; events are not.
+    return;
+  }
+  // Windows: SetEnabled. The queue it looks at excludes a batch that is
+  // out, which here is the queue's front.
+  const bool changed = consent_ != enabled;
+  consent_ = enabled;
+  if (enabled) {
+    // The queue may hold a reloaded backlog that the spool text now shows.
+    spool_dirty_ = spool_dirty_ || changed;
+    return;
+  }
+  const size_t waiting = queue_.size() - in_flight_events_;
+  if (changed && waiting > 0) {
+    // A live opt-out: what was captured under consent goes in one pass,
+    // with no retry; nothing new is queued.
+    draining_ = true;
+    wake_pending_ = true;
+  } else if (!changed) {
+    // Off and not on this run: the backlog from the previous run goes
+    // unsent.
+    stats_.dropped += waiting;
+    queue_.resize(in_flight_events_);
+    draining_ = false;
+  }
+  spool_dirty_ = true;  // No spool without consent.
+}
+
+void Kernel::Identify(std::string_view distinct_id,
+                      const base::DictValue& set_properties,
+                      std::string new_anonymous_id,
+                      int64_t unix_ms) {
+  // Mac: resetPostHogIdentityBeforeIdentifyingIfNeeded, then
+  // PostHogSDK.identify.
+  if (identity_.distinct_id != distinct_id) {
+    Reset(std::move(new_anonymous_id));
+    identity_.distinct_id = std::string(distinct_id);
+    identity_dirty_ = true;
+  }
+  if (!Accepting()) {
+    return;
+  }
+  base::DictValue properties;
+  properties.Set("$anon_distinct_id", identity_.anonymous_id);
+  properties.Set("$set", set_properties.Clone());
+  Event event;
+  event.name = std::string(kIdentifyEvent);
+  event.properties = Filter(event.module, event.name, properties);
+  event.unix_ms = unix_ms;
+  event.distinct_id = identity_.distinct_id;
+  Enqueue(std::move(event));
+  wake_pending_ = true;
+}
+
+void Kernel::Reset(std::string new_anonymous_id) {
+  // Mac: PostHogIdentityResetPolicy.shouldReset, with reuseAnonymousId off.
+  if (identity_.distinct_id == identity_.anonymous_id) {
+    return;
+  }
+  identity_.anonymous_id = std::move(new_anonymous_id);
+  identity_.distinct_id = identity_.anonymous_id;
+  identity_dirty_ = true;
+}
+
+Step Kernel::Poll(int64_t now_ms) {
+  // Windows: RunUploadLoop, one turn of it: a wake-up or the end of the
+  // wait takes a batch.
+  const int64_t now = Now(now_ms);
+  Step step;
+  if (in_flight_id_ != 0) {
+    return step;
+  }
+  if (!wake_pending_ && now < deadline_ms_) {
+    step.wait_ms = deadline_ms_ - now;
+    return step;
+  }
+  wake_pending_ = false;
+  // Windows: TakeBatch. Nothing leaves without consent in kGatesEvents,
+  // except the opt-out's final pass.
+  const bool may_take = Accepting() || draining_;
+  const size_t count =
+      may_take ? std::min(queue_.size(), options_.batch_events) : 0;
+  if (count == queue_.size()) {
+    draining_ = false;  // The pass took its last batch.
+  }
+  std::optional<std::string> body;
+  if (count > 0) {
+    body = BatchBody(count);
+    if (!body) {
+      // Never posted as an empty body; retrying would wedge the queue, so
+      // the batch is dropped as a refused one is.
+      DropFront(count);
+      stats_.dropped += count;
+    }
+  }
+  if (!body) {
+    backoff_ms_ = 0;
+    deadline_ms_ = now + options_.idle_flush_ms;
+    step.wait_ms = options_.idle_flush_ms;
+    return step;
+  }
+  in_flight_id_ = ++last_upload_id_;
+  in_flight_events_ = count;
+  step.upload = Upload{in_flight_id_, std::move(*body), count};
+  return step;
+}
+
+void Kernel::OnUploadResult(int upload_id,
+                            bool transport_ok,
+                            int status,
+                            int64_t now_ms) {
+  const int64_t now = Now(now_ms);
+  if (in_flight_id_ == 0 || upload_id != in_flight_id_) {
+    return;
+  }
+  const size_t count = in_flight_events_;
+  in_flight_id_ = 0;
+  in_flight_events_ = 0;
+  // Windows: PostBatch and RunUploadLoop. Without a response there is no
+  // status; a 4xx is the collector refusing this payload, which is dropped
+  // rather than retried forever.
+  status = transport_ok ? status : 0;
+  const bool ok = status >= 200 && status < 300;
+  const bool refused = status >= 400 && status < 500;
+  stats_.last_status = status;
+  spool_dirty_ = true;
+  if (ok) {
+    stats_.sent += count;
+    DropFront(count);
+  } else {
+    ++stats_.failures;
+  }
+  if (ok || refused) {
+    if (refused) {
+      stats_.dropped += count;
+      DropFront(count);
+    }
+    backoff_ms_ = 0;
+    deadline_ms_ = now + options_.idle_flush_ms;
+    return;
+  }
+  if (options_.consent_mode == ConsentMode::kGatesEvents && !consent_) {
+    // Windows: DiscardQueue. Consent went while the batch was out, or this
+    // was the final pass: nothing is kept for a retry.
+    stats_.dropped += queue_.size();
+    queue_.clear();
+    draining_ = false;
+    backoff_ms_ = 0;
+    deadline_ms_ = now + options_.idle_flush_ms;
+    return;
+  }
+  // Windows: ReturnBatch. The batch never left the queue's front; the bound
+  // applies to it again.
+  while (queue_.size() > options_.max_queued) {
+    queue_.pop_front();
+    ++stats_.dropped;
+  }
+  backoff_ms_ = backoff_ms_ != 0
+                    ? std::min(2 * backoff_ms_, options_.backoff_max_ms)
+                    : options_.backoff_start_ms;
+  deadline_ms_ = now + backoff_ms_;
+}
+
+bool Kernel::Accepting() const {
+  return options_.consent_mode == ConsentMode::kGatesIdentity || consent_;
+}
+
+int64_t Kernel::Now(int64_t now_ms) {
+  last_now_ms_ = std::max(last_now_ms_, now_ms);
+  return last_now_ms_;
+}
+
+void Kernel::DropFront(size_t events) {
+  queue_.erase(queue_.begin(),
+               queue_.begin() + static_cast<std::ptrdiff_t>(
+                                    std::min(events, queue_.size())));
 }
 
 std::string Kernel::SpoolText() const {
   // Windows: WriteSpool. The spool is the generic envelope, never a vendor's
-  // wire shape; each row also keeps the id it was recorded under.
-  if (queue_.empty()) {
+  // wire shape; each row also keeps the id it was recorded under. In
+  // kGatesEvents it exists only under consent: a final pass's remainder is
+  // never written down.
+  if (queue_.empty() || !Accepting()) {
     return std::string();
   }
   base::ListValue rows;
@@ -286,10 +518,35 @@ base::DictValue Kernel::GenericRow(const Event& event) {
 }
 
 base::DictValue Kernel::Filter(std::string_view module,
+                               std::string_view name,
                                const base::DictValue& properties) {
+  base::DictValue kept;
+  if (name == kIdentifyEvent) {
+    // Not a module's event: the anonymous id it merges, and the person
+    // properties limited to their own list.
+    for (const auto [key, value] : properties) {
+      if (key == "$anon_distinct_id" && value.is_string()) {
+        kept.Set(key, value.Clone());
+      } else if (key == "$set" && value.is_dict()) {
+        base::DictValue set;
+        for (const auto [set_key, set_value] : value.GetDict()) {
+          if (options_.identity_set_keys.contains(set_key)) {
+            set.Set(set_key, set_value.Clone());
+          } else {
+            ++stats_.scrubbed;
+          }
+        }
+        if (!set.empty()) {
+          kept.Set(key, std::move(set));
+        }
+      } else {
+        ++stats_.scrubbed;
+      }
+    }
+    return kept;
+  }
   // Windows: ScrubProperties. An unregistered module sends its event name
   // and time and nothing else.
-  base::DictValue kept;
   const auto allowed = options_.allowed.find(module);
   if (allowed == options_.allowed.end()) {
     return kept;
@@ -305,13 +562,23 @@ base::DictValue Kernel::Filter(std::string_view module,
 }
 
 void Kernel::Enqueue(Event event) {
-  // Windows: RecordEvent and LoadSpool drop the oldest above the bound.
+  if (!Writable(event.properties)) {
+    // Kept out, so that SpoolText's "" never stands for a failed write.
+    ++stats_.dropped;
+    return;
+  }
+  // Windows: RecordEvent and LoadSpool drop the oldest above the bound; a
+  // batch that is out (the queue's front here) is not counted, as in
+  // Windows it has left the queue.
   queue_.push_back(std::move(event));
-  while (queue_.size() > options_.max_queued) {
-    queue_.pop_front();
+  while (queue_.size() - in_flight_events_ > options_.max_queued) {
+    queue_.erase(queue_.begin() +
+                 static_cast<std::ptrdiff_t>(in_flight_events_));
     ++stats_.dropped;
   }
-  spool_dirty_ = true;
+  // Without consent in kGatesEvents the spool is left as it is (Windows:
+  // LoadSpool writes nothing; the file waits for the answer).
+  spool_dirty_ = spool_dirty_ || Accepting();
 }
 
 }  // namespace phi_client::telemetry

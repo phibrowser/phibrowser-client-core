@@ -98,10 +98,12 @@ atomic write; whether it fsyncs is not in the Mac sources).
 
 The first test of a `core/` file written here. The kernel is the
 product-analytics uploader without its platform parts: the event queue, the
-per-module property allow-list, the spool text and the request body. It
+per-module property allow-list, the spool text, the request body, when to
+send and what a result does, the consent switch and the user's identity. It
 links the kernel, the compat JSON and values sources and
 `port/base/string_number_conversions.cc`; nothing else, because the kernel
-touches no thread, clock, file or socket. Its last line is
+touches no thread, clock, timer, file or socket: every time is an argument,
+so the waits are checked to the millisecond. Its last line is
 `telemetry_kernel_test: N checks passed`.
 
 What is expected is what the Windows client's uploader
@@ -113,9 +115,31 @@ applied before an event is queued and again when a spool is reloaded
 (`ScrubProperties`, `RecordEvent`, `LoadSpool`), the bound of 2000 events
 with the oldest dropped first, the spool's generic envelope (`WriteSpool`)
 and the PostHog `/batch/` body (`BuildBatchBody`), with its ISO-8601
-timestamps checked at three fixed times. JSON is compared by value: both
-sides are parsed and the values compared.
+timestamps checked at three fixed times. Then the upload loop
+(`RunUploadLoop`, `TakeBatch`, `ReturnBatch`, `DiscardQueue`): the first
+wait of 30 s sends a reloaded spool, a long queue goes one batch of 64 per
+wake-up or per 30 s, an event during a request makes the next pass
+immediate and cuts a back-off short, the back-off of 5 s doubles to 10 min
+over ten failures and ends on a success or a 4xx, a 4xx drops the batch, a
+failed batch goes back to the front under the bound. And the consent
+switch of the Windows client (`SetEnabled`), row by row: off by default, a
+reloaded backlog discarded by a "no", one final pass with no retry on a
+live opt-out. JSON is compared by value: both sides are parsed and the
+values compared.
 
 Not the Windows client's: each spool row also keeps the `distinct_id` it
 was recorded under (a Windows spool, which has none, still loads), and a
-spool row whose `ts` is not a time between 1970 and 9999 reads as 0.
+spool row whose `ts` is not a time between 1970 and 9999 reads as 0 (a
+timestamp outside that range is clamped to it). A batch that is out stays
+in the spool until its result, so the spool text is right at any moment and
+no flush is needed at exit. An event whose properties cannot be written as
+JSON is not queued, so that an empty spool text always means "nothing to
+keep", and a body that cannot be written is dropped, never posted empty. A
+clock that goes back counts as no time passed. A second consent mode, in
+which the switch governs only identification and events are always queued
+and sent. Identity, which the Windows client does not have, follows the Mac
+client (`AccountController/Account.swift`): `$identify` carries the
+anonymous id and the allowed person properties, identifying another user
+resets to a new anonymous id first, a reset when nobody is identified does
+nothing, events keep the id they were recorded under, and a module's event
+name that starts with `$` is refused.

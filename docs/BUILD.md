@@ -86,7 +86,7 @@ their slots). The two ABI 10 headers differ only in their copyright lines.
 | Step | What it does | Fails when |
 |---|---|---|
 | source | `tools/resync.py verify` | a file `SOURCE.json` lists is missing, a vendored file (`third_party/`) differs from its recorded checksum, or an unlisted file sits in `core/` or `third_party/` |
-| compile | the 21 core `.cc` files, each of the 22 core headers on its own (20 `.cc` with `--without-framework`) and the `.cc` files of `port/` outside `port/tests/` | any error or warning |
+| compile | the 22 core `.cc` files, each of the 23 core headers on its own (21 `.cc` with `--without-framework`) and the `.cc` files of `port/` outside `port/tests/` | any error or warning |
 | vendor | SQLite (plain and sanitized) and BoringSSL's 244 files into `libcrypto.a` | any error |
 | link | links all core and `port/` objects with SQLite and BoringSSL | the undefined symbols differ from `build/link-closure.expected` (which is empty), or the link fails for any other reason |
 | tests | builds the tests of `port/` (`PORT_TESTS`) and runs each `--repeat` times | any error, warning, failed check or sanitizer report, or a run that exits 0 without the last line of a passing run (`TESTS.md`) |
