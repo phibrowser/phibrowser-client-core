@@ -109,6 +109,11 @@ PORT_TESTS = [
                            "../core/client/phi_local_store.cc",
                            "../core/client/phi_url_rule_normalize.cc"],
      ["sqlite"], [], r"store_usable_test: [1-9]\d* checks passed"),
+    ("telemetry_kernel_test", ["../core/client/phi_telemetry_kernel.cc",
+                               "../core/client/compat/json.cc",
+                               "../core/client/compat/values.cc",
+                               "base/string_number_conversions.cc"],
+     [], [], r"telemetry_kernel_test: [1-9]\d* checks passed"),
 ]
 
 

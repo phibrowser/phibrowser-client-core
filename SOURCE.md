@@ -119,7 +119,7 @@ The sync engine and the account local store, their compat headers and sources, a
 - Commit: `2931e0e33bf91afec29b8d84fc0132f415848f80`
 - Commit date: 2026-11-20T12:24:02+08:00
 - Edited here: yes (the commit above is where the files came from)
-- Files: 53
+- Files: 55
 
 | Local path | Path in the Windows client | Role |
 |---|---|---|
@@ -173,6 +173,8 @@ The sync engine and the account local store, their compat headers and sources, a
 | `core/client/phi_sync_status.h` | `client/phi_sync_status.h` | sync engine: status summary for the Sync pane |
 | `core/client/phi_tab_store.cc` | `client/phi_tab_store.cc` | local store: pinned tabs and bookmarks as cells |
 | `core/client/phi_tab_store.h` | `client/phi_tab_store.h` | local store: pinned tabs and bookmarks as cells |
+| `core/client/phi_telemetry_kernel.cc` | none: created here | telemetry: the analytics uploader's kernel (queue, allow-list, spool, request body) |
+| `core/client/phi_telemetry_kernel.h` | none: created here | telemetry: the analytics uploader's kernel (queue, allow-list, spool, request body) |
 | `core/client/phi_unicode_lower.inc` | `client/phi_unicode_lower.inc` | local store: generated Unicode lower-case table, included by phi_local_store.cc |
 | `core/client/phi_url_rule_normalize.cc` | `client/phi_url_rule_normalize.cc` | local store: URL rule normalisation |
 | `core/client/phi_url_rule_normalize.h` | `client/phi_url_rule_normalize.h` | local store: URL rule normalisation |

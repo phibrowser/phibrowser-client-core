@@ -257,6 +257,14 @@
      "upstream": "client/phi_tab_store.h"
     },
     {
+     "local": "core/client/phi_telemetry_kernel.cc",
+     "role": "telemetry: the analytics uploader's kernel (queue, allow-list, spool, request body)"
+    },
+    {
+     "local": "core/client/phi_telemetry_kernel.h",
+     "role": "telemetry: the analytics uploader's kernel (queue, allow-list, spool, request body)"
+    },
+    {
      "local": "core/client/phi_unicode_lower.inc",
      "role": "local store: generated Unicode lower-case table, included by phi_local_store.cc",
      "upstream": "client/phi_unicode_lower.inc"

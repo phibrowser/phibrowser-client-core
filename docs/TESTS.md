@@ -93,3 +93,29 @@ The expectations come from Windows `client/phi_local_store.cc:105-124`
 `client/phi_account_storage.cc`, and from the imported store's code for the
 manifest states. What is not pinned: the Mac's durability (Foundation's
 atomic write; whether it fsyncs is not in the Mac sources).
+
+### `telemetry_kernel_test` (`core/client/phi_telemetry_kernel`)
+
+The first test of a `core/` file written here. The kernel is the
+product-analytics uploader without its platform parts: the event queue, the
+per-module property allow-list, the spool text and the request body. It
+links the kernel, the compat JSON and values sources and
+`port/base/string_number_conversions.cc`; nothing else, because the kernel
+touches no thread, clock, file or socket. Its last line is
+`telemetry_kernel_test: N checks passed`.
+
+What is expected is what the Windows client's uploader
+(`client/phi_telemetry.cc`) does, and each test names the function:
+the configuration members and the endpoint rule (`Start`,
+`SplitEndpointUrl`, `IsPrivateHost`: https anywhere, plain http only to a
+literal loopback or private IPv4 address or `localhost`), the allow-list
+applied before an event is queued and again when a spool is reloaded
+(`ScrubProperties`, `RecordEvent`, `LoadSpool`), the bound of 2000 events
+with the oldest dropped first, the spool's generic envelope (`WriteSpool`)
+and the PostHog `/batch/` body (`BuildBatchBody`), with its ISO-8601
+timestamps checked at three fixed times. JSON is compared by value: both
+sides are parsed and the values compared.
+
+Not the Windows client's: each spool row also keeps the `distinct_id` it
+was recorded under (a Windows spool, which has none, still loads), and a
+spool row whose `ts` is not a time between 1970 and 9999 reads as 0.
