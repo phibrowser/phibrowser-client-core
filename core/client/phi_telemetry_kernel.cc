@@ -95,6 +95,16 @@ bool Reserved(std::string_view name) {
 }
 
 constexpr std::string_view kIdentifyEvent = "$identify";
+// Person properties of a user who is already identified. That the PostHog
+// SDKs send this rather than a second $identify for an unchanged id is an
+// inference from PostHog's documentation of the $set event, not checked
+// against an SDK's source.
+constexpr std::string_view kSetEvent = "$set";
+
+// The events only Identify queues; their properties follow their own rule.
+bool IdentityEvent(std::string_view name) {
+  return name == kIdentifyEvent || name == kSetEvent;
+}
 
 // `value` in decimal, padded with zeros to `width` digits.
 std::string Padded(int64_t value, size_t width) {
@@ -232,7 +242,7 @@ void Kernel::LoadSpool(std::string_view text) {
     if (event.name.empty()) {
       continue;
     }
-    if (Reserved(event.name) && event.name != kIdentifyEvent) {
+    if (Reserved(event.name) && !IdentityEvent(event.name)) {
       ++stats_.dropped;  // As Record refuses it.
       continue;
     }
@@ -300,10 +310,18 @@ std::optional<std::string> Kernel::BatchBody(size_t count) const {
   return base::WriteJson(body);
 }
 
-void Kernel::SetConsent(bool enabled, int64_t now_ms) {
+void Kernel::SetConsent(bool enabled,
+                        int64_t now_ms,
+                        std::string new_anonymous_id) {
   Now(now_ms);
   if (options_.consent_mode == ConsentMode::kGatesIdentity) {
-    consent_ = enabled;  // The host gates Identify by it; events are not.
+    // Mac: metricsReportingEnabledChanged resets before the setting's own
+    // event, and syncPostHogIdentity identifies only with consent. Events
+    // are not affected; those already queued keep their ids.
+    consent_ = enabled;
+    if (!enabled) {
+      Reset(std::move(new_anonymous_id));
+    }
     return;
   }
   // Windows: SetEnabled. The queue it looks at excludes a batch that is
@@ -335,9 +353,13 @@ void Kernel::Identify(std::string_view distinct_id,
                       const base::DictValue& set_properties,
                       std::string new_anonymous_id,
                       int64_t unix_ms) {
-  // Mac: resetPostHogIdentityBeforeIdentifyingIfNeeded, then
-  // PostHogSDK.identify.
-  if (identity_.distinct_id != distinct_id) {
+  // Mac: syncPostHogIdentity identifies only with consent, then
+  // resetPostHogIdentityBeforeIdentifyingIfNeeded and PostHogSDK.identify.
+  if (options_.consent_mode == ConsentMode::kGatesIdentity && !consent_) {
+    return;
+  }
+  const bool same = identity_.distinct_id == distinct_id;
+  if (!same) {
     Reset(std::move(new_anonymous_id));
     identity_.distinct_id = std::string(distinct_id);
     identity_dirty_ = true;
@@ -346,11 +368,16 @@ void Kernel::Identify(std::string_view distinct_id,
     return;
   }
   base::DictValue properties;
-  properties.Set("$anon_distinct_id", identity_.anonymous_id);
+  if (!same) {
+    properties.Set("$anon_distinct_id", identity_.anonymous_id);
+  }
   properties.Set("$set", set_properties.Clone());
   Event event;
-  event.name = std::string(kIdentifyEvent);
+  event.name = std::string(same ? kSetEvent : kIdentifyEvent);
   event.properties = Filter(event.module, event.name, properties);
+  if (same && event.properties.empty()) {
+    return;  // The same user and nothing to set: nothing to send.
+  }
   event.unix_ms = unix_ms;
   event.distinct_id = identity_.distinct_id;
   Enqueue(std::move(event));
@@ -396,6 +423,7 @@ Step Kernel::Poll(int64_t now_ms) {
       // the batch is dropped as a refused one is.
       DropFront(count);
       stats_.dropped += count;
+      spool_dirty_ = true;
     }
   }
   if (!body) {
@@ -521,11 +549,12 @@ base::DictValue Kernel::Filter(std::string_view module,
                                std::string_view name,
                                const base::DictValue& properties) {
   base::DictValue kept;
-  if (name == kIdentifyEvent) {
-    // Not a module's event: the anonymous id it merges, and the person
-    // properties limited to their own list.
+  if (IdentityEvent(name)) {
+    // Not a module's event: the anonymous id $identify merges, and the
+    // person properties limited to their own list.
     for (const auto [key, value] : properties) {
-      if (key == "$anon_distinct_id" && value.is_string()) {
+      if (key == "$anon_distinct_id" && name == kIdentifyEvent &&
+          value.is_string()) {
         kept.Set(key, value.Clone());
       } else if (key == "$set" && value.is_dict()) {
         base::DictValue set;

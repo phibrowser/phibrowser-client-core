@@ -300,8 +300,8 @@ void TestCap() {
       base::JSONReader::ReadDict(kernel.SpoolText(), base::JSON_PARSE_RFC);
   const base::ListValue* rows = spool ? spool->FindList("batch") : nullptr;
   EXPECT_TRUE(rows != nullptr);
-  if (rows) {
-    EXPECT_COUNT(rows->size(), 2000);
+  EXPECT_COUNT(rows ? rows->size() : 0, 2000);
+  if (rows && rows->size() == 2000) {
     const base::DictValue* first = rows->front().GetIfDict();
     const base::DictValue* last = rows->back().GetIfDict();
     EXPECT_TRUE(first && last);
@@ -460,7 +460,9 @@ void TestBatchBody() {
   // Nothing queued: no body at all.
   telemetry::Kernel empty = MakeKernel("generic");
   EXPECT_EQ(Describe(empty.Poll(0)), "wait 30000");
+  EXPECT_EQ(Describe(empty.Poll(29999)), "wait 1");
   EXPECT_EQ(Describe(empty.Poll(30000)), "wait 30000");
+  EXPECT_EQ(Describe(empty.Poll(30001)), "wait 29999");
 
   // A wall-clock time outside 1970..9999 is clamped (not the Windows
   // client's: its formatting of such a time is undefined).
@@ -721,7 +723,7 @@ void TestClockGoingBack() {
 // spooled and sent whatever it says.
 void TestConsentGatesIdentity() {
   telemetry::Kernel kernel = IdentityModeKernel(0);
-  kernel.SetConsent(false, 0);
+  kernel.SetConsent(false, 0, "anon-c");
   RecordNamed(kernel, "A");
   EXPECT_COUNT(kernel.stats().queued, 1);
   EXPECT_EQ(SpoolNames(kernel), "A");
@@ -730,9 +732,9 @@ void TestConsentGatesIdentity() {
   RecordNamed(kernel, "B");
   kernel.MarkSpoolWritten();
   const std::string before = kernel.SpoolText();
-  kernel.SetConsent(true, 10);
-  kernel.SetConsent(false, 20);
-  kernel.SetConsent(false, 30);
+  kernel.SetConsent(true, 10, "anon-c");
+  kernel.SetConsent(false, 20, "anon-c");
+  kernel.SetConsent(false, 30, "anon-c");
   EXPECT_FALSE(kernel.spool_dirty());
   EXPECT_EQ(kernel.SpoolText(), before);
   EXPECT_COUNT(kernel.stats().queued, 2);
@@ -770,7 +772,7 @@ void TestConsentGatesEvents() {
   EXPECT_FALSE(no.spool_dirty());
   EXPECT_EQ(Describe(no.Poll(30000)), "wait 30000");
   no.MarkSpoolWritten();
-  no.SetConsent(false, 30000);
+  no.SetConsent(false, 30000, "anon-c");
   EXPECT_COUNT(no.stats().queued, 0);
   EXPECT_COUNT(no.stats().dropped, 2);
   EXPECT_TRUE(no.spool_dirty());
@@ -780,7 +782,7 @@ void TestConsentGatesEvents() {
   telemetry::Kernel yes = ModeKernel(ConsentMode::kGatesEvents, 0);
   yes.LoadSpool(kBacklog);
   EXPECT_FALSE(yes.spool_dirty());
-  yes.SetConsent(true, 0);
+  yes.SetConsent(true, 0, "anon-c");
   EXPECT_TRUE(yes.spool_dirty());
   EXPECT_EQ(SpoolNames(yes), "Old1 Old2");
   EXPECT_EQ(Describe(yes.Poll(29999)), "wait 1");
@@ -789,14 +791,14 @@ void TestConsentGatesEvents() {
   // A live opt-out: one final pass of what was queued (one batch per wake,
   // as any pass), nothing new queued, no spool; then the queue is empty.
   telemetry::Kernel drain = ModeKernel(ConsentMode::kGatesEvents, 0, 64);
-  drain.SetConsent(true, 0);
+  drain.SetConsent(true, 0, "anon-c");
   for (int i = 0; i < 70; ++i) {
     RecordNamed(drain, "E" + std::to_string(i));
   }
   EXPECT_EQ(Describe(drain.Poll(0)), "upload 1 64");
   drain.OnUploadResult(1, true, 200, 0);
   drain.MarkSpoolWritten();
-  drain.SetConsent(false, 100);
+  drain.SetConsent(false, 100, "anon-c");
   EXPECT_TRUE(drain.spool_dirty());
   EXPECT_EQ(drain.SpoolText(), "");
   RecordNamed(drain, "Late");
@@ -809,11 +811,11 @@ void TestConsentGatesEvents() {
 
   // The final pass is not retried: what does not go is purged.
   telemetry::Kernel purge = ModeKernel(ConsentMode::kGatesEvents, 0, 64);
-  purge.SetConsent(true, 0);
+  purge.SetConsent(true, 0, "anon-c");
   for (int i = 0; i < 70; ++i) {
     RecordNamed(purge, "E" + std::to_string(i));
   }
-  purge.SetConsent(false, 0);
+  purge.SetConsent(false, 0, "anon-c");
   EXPECT_EQ(Describe(purge.Poll(0)), "upload 1 64");
   purge.OnUploadResult(1, true, 503, 10);
   EXPECT_COUNT(purge.stats().queued, 0);
@@ -824,10 +826,10 @@ void TestConsentGatesEvents() {
   // Consent withdrawn while the only batch is out: no pass follows, and a
   // failed result is not kept.
   telemetry::Kernel out = ModeKernel(ConsentMode::kGatesEvents, 0);
-  out.SetConsent(true, 0);
+  out.SetConsent(true, 0, "anon-c");
   RecordNamed(out, "A");
   EXPECT_EQ(Describe(out.Poll(0)), "upload 1 1");
-  out.SetConsent(false, 10);
+  out.SetConsent(false, 10, "anon-c");
   EXPECT_EQ(out.SpoolText(), "");
   out.OnUploadResult(1, false, 0, 20);
   EXPECT_COUNT(out.stats().queued, 0);
@@ -835,7 +837,7 @@ void TestConsentGatesEvents() {
   EXPECT_EQ(Describe(out.Poll(20)), "wait 30000");
 
   // Consent given again: events are queued again.
-  out.SetConsent(true, 30);
+  out.SetConsent(true, 30, "anon-c");
   RecordNamed(out, "B");
   EXPECT_EQ(SpoolNames(out), "B");
 }
@@ -844,6 +846,7 @@ void TestConsentGatesEvents() {
 // reuseAnonymousId off: a reset makes a new anonymous id.
 void TestIdentity() {
   telemetry::Kernel kernel = IdentityModeKernel(0);
+  kernel.SetConsent(true, 0, "anon-unused");
   kernel.Record("bookmarks", "Before", base::DictValue(), kT0);
   kernel.Identify("sub-1",
                   Dict(R"({"chromium_metrics_client_id": "cid", "other": 1})"),
@@ -874,12 +877,19 @@ void TestIdentity() {
       {"event": "After", "timestamp": "2025-12-12T08:00:00.002Z",
        "properties": {"distinct_id": "sub-1", "phi_module": "bookmarks"}}]})");
 
-  // The same user again: no reset.
+  // The same user again: no reset and no second $identify; with nothing
+  // to set, nothing at all; with person properties, one $set event.
   kernel.MarkIdentitySaved();
-  kernel.Identify("sub-1", base::DictValue(), "anon-3", kT0 + 4);
+  kernel.Identify("sub-1", Dict(R"({"other": 1})"), "anon-3", kT0 + 4);
   EXPECT_EQ(kernel.identity().anonymous_id, "anon-1");
   EXPECT_EQ(kernel.identity().distinct_id, "sub-1");
   EXPECT_FALSE(kernel.identity_dirty());
+  EXPECT_COUNT(kernel.stats().queued, 3);
+  kernel.Identify("sub-1",
+                  Dict(R"({"chromium_metrics_client_id": "cid2", "other": 1})"),
+                  "anon-3", kT0 + 4);
+  EXPECT_FALSE(kernel.identity_dirty());
+  EXPECT_EQ(SpoolNames(kernel), "Before $identify After $set");
 
   // Another user: reset first, then $identify from the new anonymous id.
   kernel.Identify("sub-2", Dict(R"({"email": "e"})"), "anon-4", kT0 + 5);
@@ -887,12 +897,17 @@ void TestIdentity() {
   EXPECT_EQ(kernel.identity().distinct_id, "sub-2");
   EXPECT_TRUE(kernel.identity_dirty());
   // "email" is not an identity key; with nothing left, no $set at all.
-  EXPECT_COUNT(kernel.stats().scrubbed, 2);
+  EXPECT_COUNT(kernel.stats().scrubbed, 4);
   std::optional<base::DictValue> spool =
       base::JSONReader::ReadDict(kernel.SpoolText(), base::JSON_PARSE_RFC);
   const base::ListValue* rows = spool ? spool->FindList("batch") : nullptr;
   EXPECT_TRUE(rows && rows->size() == 5 && rows->back().is_dict());
   if (rows && rows->size() == 5 && rows->back().is_dict()) {
+    EXPECT_JSON(base::WriteJson((*rows)[3]).value_or(""),
+                R"({"module": "", "event": "$set",
+                    "ts": 1765526400004, "distinct_id": "sub-1",
+                    "properties": {"$set": {
+                        "chromium_metrics_client_id": "cid2"}}})");
     EXPECT_JSON(base::WriteJson(rows->back()).value_or(""),
                 R"({"module": "", "event": "$identify",
                     "ts": 1765526400005, "distinct_id": "sub-2",
@@ -919,12 +934,18 @@ void TestIdentity() {
       {"module": "", "event": "$identify", "ts": 1, "distinct_id": "sub-1",
        "properties": {"$anon_distinct_id": "anon-1", "x": 1,
                       "$set": {"chromium_metrics_client_id": "cid",
-                               "email": "e"}}}]})");
+                               "email": "e"}}},
+      {"module": "", "event": "$set", "ts": 2, "distinct_id": "sub-1",
+       "properties": {"$anon_distinct_id": "anon-1",
+                      "$set": {"chromium_metrics_client_id": "cid2"}}}]})");
   EXPECT_JSON(reloaded.SpoolText(), R"({"batch": [
       {"module": "", "event": "$identify", "ts": 1.0, "distinct_id": "sub-1",
        "properties": {"$anon_distinct_id": "anon-1",
-                      "$set": {"chromium_metrics_client_id": "cid"}}}]})");
-  EXPECT_COUNT(reloaded.stats().scrubbed, 2);
+                      "$set": {"chromium_metrics_client_id": "cid"}}},
+      {"module": "", "event": "$set", "ts": 2.0, "distinct_id": "sub-1",
+       "properties": {"$set": {"chromium_metrics_client_id": "cid2"}}}]})");
+  EXPECT_COUNT(reloaded.stats().scrubbed, 3);
+  EXPECT_COUNT(reloaded.stats().dropped, 0);
 }
 
 // The queue holds only what can be written, so that SpoolText's "" always
@@ -958,11 +979,174 @@ void TestUnwritableNeverLooksEmpty() {
   telemetry::Kernel sender(TestConfig("posthog"), TestOptions(),
                            std::move(bad_sender), Anonymous("anon-1"), 0);
   sender.Record("bookmarks", "A", base::DictValue(), kT0);
+  sender.MarkSpoolWritten();
   EXPECT_EQ(Describe(sender.Poll(0)), "wait 30000");
   EXPECT_COUNT(sender.stats().queued, 0);
   EXPECT_COUNT(sender.stats().dropped, 1);
   EXPECT_COUNT(sender.stats().sent, 0);
   EXPECT_TRUE(sender.spool_dirty());
+}
+
+// Without a response there is no status: a transport failure is retried
+// whatever status the host passes; a 3xx is retried as a 5xx is (Windows:
+// PostBatch succeeds on 2xx only; RunUploadLoop drops on 4xx only).
+void TestResultClassification() {
+  telemetry::Kernel kernel = IdentityModeKernel(0);
+  RecordNamed(kernel, "A");
+  EXPECT_EQ(Describe(kernel.Poll(0)), "upload 1 1");
+  kernel.OnUploadResult(1, false, 404, 0);
+  EXPECT_COUNT(kernel.stats().dropped, 0);
+  EXPECT_COUNT(kernel.stats().queued, 1);
+  EXPECT_COUNT(kernel.stats().last_status, 0);
+  EXPECT_EQ(Describe(kernel.Poll(0)), "wait 5000");
+  EXPECT_EQ(Describe(kernel.Poll(5000)), "upload 2 1");
+  kernel.OnUploadResult(2, false, 200, 5000);
+  EXPECT_COUNT(kernel.stats().sent, 0);
+  EXPECT_EQ(Describe(kernel.Poll(5000)), "wait 10000");
+  EXPECT_EQ(Describe(kernel.Poll(15000)), "upload 3 1");
+  kernel.OnUploadResult(3, true, 302, 15000);
+  EXPECT_COUNT(kernel.stats().dropped, 0);
+  EXPECT_COUNT(kernel.stats().sent, 0);
+  EXPECT_COUNT(kernel.stats().last_status, 302);
+  EXPECT_EQ(Describe(kernel.Poll(15000)), "wait 20000");
+  EXPECT_EQ(SpoolNames(kernel), "A");
+}
+
+// kGatesIdentity: the kernel itself keeps the account id off events while
+// consent is off (the Mac client's syncPostHogIdentity identifies only
+// with metrics reporting on, and metricsReportingEnabledChanged resets
+// before the setting's own event).
+void TestConsentGatesIdentityResets() {
+  telemetry::Kernel kernel = IdentityModeKernel(0);
+  // Off until set: Identify changes nothing and queues nothing.
+  kernel.Identify("sub-1", Dict(R"({"chromium_metrics_client_id": "cid"})"),
+                  "anon-2", kT0);
+  EXPECT_EQ(kernel.identity().distinct_id, "anon-1");
+  EXPECT_FALSE(kernel.identity_dirty());
+  EXPECT_COUNT(kernel.stats().queued, 0);
+
+  kernel.SetConsent(true, 0, "anon-unused");
+  EXPECT_EQ(kernel.identity().anonymous_id, "anon-1");
+  kernel.Identify("sub-1", base::DictValue(), "anon-2", kT0);
+  RecordNamed(kernel, "Under");
+  kernel.MarkIdentitySaved();
+  // Off while identified: reset at that call; later events are anonymous,
+  // earlier ones keep their id.
+  kernel.SetConsent(false, 10, "anon-9");
+  EXPECT_EQ(kernel.identity().anonymous_id, "anon-9");
+  EXPECT_EQ(kernel.identity().distinct_id, "anon-9");
+  EXPECT_TRUE(kernel.identity_dirty());
+  kernel.Record("bookmarks", "metrics_reporting_changed", base::DictValue(),
+                kT0 + 1);
+  kernel.Identify("sub-1", base::DictValue(), "anon-10", kT0 + 2);
+  EXPECT_EQ(kernel.identity().distinct_id, "anon-9");
+  EXPECT_JSON(kernel.SpoolText(), R"({"batch": [
+      {"module": "", "event": "$identify", "ts": 1765526400000,
+       "distinct_id": "sub-1", "properties": {"$anon_distinct_id": "anon-1"}},
+      {"module": "bookmarks", "event": "Under", "ts": 1765526400000,
+       "distinct_id": "sub-1", "properties": {}},
+      {"module": "bookmarks", "event": "metrics_reporting_changed",
+       "ts": 1765526400001, "distinct_id": "anon-9", "properties": {}}]})");
+  // Off again while anonymous: nothing changes.
+  kernel.MarkIdentitySaved();
+  kernel.SetConsent(false, 20, "anon-11");
+  EXPECT_EQ(kernel.identity().anonymous_id, "anon-9");
+  EXPECT_FALSE(kernel.identity_dirty());
+
+  // An identity from the previous run with consent found off at start.
+  telemetry::Options options = TestOptions();
+  telemetry::Kernel restored(TestConfig("posthog"), std::move(options),
+                             base::DictValue(),
+                             telemetry::Identity{"anon-1", "sub-1"}, 0);
+  restored.SetConsent(false, 0, "anon-3");
+  EXPECT_EQ(restored.identity().anonymous_id, "anon-3");
+  EXPECT_EQ(restored.identity().distinct_id, "anon-3");
+}
+
+// kGatesEvents: identity follows the calls alone (the Windows client links
+// no account); with consent, Identify queues its event.
+void TestConsentGatesEventsIdentity() {
+  using telemetry::ConsentMode;
+  telemetry::Kernel kernel = ModeKernel(ConsentMode::kGatesEvents, 0);
+  kernel.SetConsent(true, 0, "anon-unused");
+  kernel.Identify("sub-1", Dict(R"({"chromium_metrics_client_id": "cid"})"),
+                  "anon-2", kT0);
+  EXPECT_EQ(kernel.identity().distinct_id, "sub-1");
+  EXPECT_EQ(SpoolNames(kernel), "$identify");
+  EXPECT_EQ(Describe(kernel.Poll(0)), "upload 1 1");
+  kernel.OnUploadResult(1, true, 200, 0);
+  kernel.SetConsent(false, 10, "anon-3");
+  EXPECT_EQ(kernel.identity().anonymous_id, "anon-1");
+  EXPECT_EQ(kernel.identity().distinct_id, "sub-1");
+}
+
+// Windows: the final pass of a live opt-out, in its less common turns.
+void TestDrainEdges() {
+  using telemetry::ConsentMode;
+  // Consent on and 70 events queued.
+  auto fill = [](telemetry::Kernel& kernel) {
+    kernel.SetConsent(true, 0, "anon-c");
+    for (int i = 0; i < 70; ++i) {
+      RecordNamed(kernel, "E" + std::to_string(i));
+    }
+  };
+
+  // More than one batch: one per wake-up or per 30 s, as any pass.
+  telemetry::Kernel two = ModeKernel(ConsentMode::kGatesEvents, 0);
+  fill(two);
+  two.SetConsent(false, 0, "anon-c");
+  EXPECT_EQ(Describe(two.Poll(0)), "upload 1 64");
+  two.OnUploadResult(1, true, 200, 0);
+  EXPECT_EQ(Describe(two.Poll(0)), "wait 30000");
+  EXPECT_EQ(Describe(two.Poll(30000)), "upload 2 6");
+  two.OnUploadResult(2, true, 200, 30000);
+  EXPECT_COUNT(two.stats().sent, 70);
+  EXPECT_COUNT(two.stats().queued, 0);
+  RecordNamed(two, "Late");
+  EXPECT_EQ(Describe(two.Poll(30000)), "wait 30000");
+
+  // A 4xx during the pass drops that batch only; the pass goes on.
+  telemetry::Kernel refused = ModeKernel(ConsentMode::kGatesEvents, 0);
+  fill(refused);
+  refused.SetConsent(false, 0, "anon-c");
+  EXPECT_EQ(Describe(refused.Poll(0)), "upload 1 64");
+  refused.OnUploadResult(1, true, 400, 0);
+  EXPECT_COUNT(refused.stats().dropped, 64);
+  EXPECT_COUNT(refused.stats().queued, 6);
+  EXPECT_EQ(Describe(refused.Poll(30000)), "upload 2 6");
+
+  // Consent back during the pass: the rest is kept and retried as usual.
+  telemetry::Kernel back = ModeKernel(ConsentMode::kGatesEvents, 0);
+  fill(back);
+  back.SetConsent(false, 0, "anon-c");
+  EXPECT_EQ(Describe(back.Poll(0)), "upload 1 64");
+  back.SetConsent(true, 10, "anon-c");
+  back.OnUploadResult(1, true, 503, 20);
+  EXPECT_COUNT(back.stats().dropped, 0);
+  EXPECT_COUNT(back.stats().queued, 70);
+  EXPECT_EQ(Describe(back.Poll(20)), "wait 5000");
+  RecordNamed(back, "After");
+  EXPECT_COUNT(back.stats().queued, 71);
+
+  // The opt-out while a batch is out and more waits behind it: the pass
+  // follows the result at once.
+  telemetry::Kernel out = ModeKernel(ConsentMode::kGatesEvents, 0);
+  fill(out);
+  EXPECT_EQ(Describe(out.Poll(0)), "upload 1 64");
+  out.SetConsent(false, 10, "anon-c");
+  out.OnUploadResult(1, true, 200, 20);
+  EXPECT_EQ(Describe(out.Poll(20)), "upload 2 6");
+  out.OnUploadResult(2, true, 200, 30);
+  EXPECT_COUNT(out.stats().sent, 70);
+  // ... and when that batch fails, everything goes.
+  telemetry::Kernel lost = ModeKernel(ConsentMode::kGatesEvents, 0);
+  fill(lost);
+  EXPECT_EQ(Describe(lost.Poll(0)), "upload 1 64");
+  lost.SetConsent(false, 10, "anon-c");
+  lost.OnUploadResult(1, false, 0, 20);
+  EXPECT_COUNT(lost.stats().dropped, 70);
+  EXPECT_COUNT(lost.stats().queued, 0);
+  EXPECT_EQ(Describe(lost.Poll(20)), "wait 30000");
 }
 
 }  // namespace
@@ -989,6 +1173,10 @@ int main() {
   TestConsentGatesEvents();
   TestIdentity();
   TestUnwritableNeverLooksEmpty();
+  TestResultClassification();
+  TestConsentGatesIdentityResets();
+  TestConsentGatesEventsIdentity();
+  TestDrainEdges();
   if (g_failures != 0) {
     std::fprintf(stderr, "telemetry_kernel_test: %d of %d checks failed\n",
                  g_failures, g_checks);

@@ -124,7 +124,8 @@ over ten failures and ends on a success or a 4xx, a 4xx drops the batch, a
 failed batch goes back to the front under the bound. And the consent
 switch of the Windows client (`SetEnabled`), row by row: off by default, a
 reloaded backlog discarded by a "no", one final pass with no retry on a
-live opt-out. JSON is compared by value: both sides are parsed and the
+live opt-out, over more than one batch, through a 4xx, with consent given
+back during the pass and with a batch out at the opt-out. JSON is compared by value: both sides are parsed and the
 values compared.
 
 Not the Windows client's: each spool row also keeps the `distinct_id` it
@@ -136,10 +137,11 @@ no flush is needed at exit. An event whose properties cannot be written as
 JSON is not queued, so that an empty spool text always means "nothing to
 keep", and a body that cannot be written is dropped, never posted empty. A
 clock that goes back counts as no time passed. A second consent mode, in
-which the switch governs only identification and events are always queued
-and sent. Identity, which the Windows client does not have, follows the Mac
+which events are always queued and sent and the switch governs
+identification: no identification while it is off, and switching it off
+resets an identified user to a new anonymous id at once. Identity, which the Windows client does not have, follows the Mac
 client (`AccountController/Account.swift`): `$identify` carries the
 anonymous id and the allowed person properties, identifying another user
-resets to a new anonymous id first, a reset when nobody is identified does
-nothing, events keep the id they were recorded under, and a module's event
+resets to a new anonymous id first, the same user again sends only a `$set`
+event (or nothing), a reset when nobody is identified does nothing, events keep the id they were recorded under, and a module's event
 name that starts with `$` is refused.

@@ -56,8 +56,12 @@ bool EndpointAllowed(std::string_view url);
 
 // What the user's consent switch governs.
 enum class ConsentMode {
-  // Events are queued and sent whatever the switch says; the switch only
-  // decides whether the host identifies the user (Identify / Reset).
+  // Events are queued and sent whatever the switch says; the switch
+  // decides identification (the Mac client's Account.swift,
+  // syncPostHogIdentity and metricsReportingEnabledChanged): off by
+  // default; while off Identify does nothing; switching off while somebody
+  // is identified resets to a new anonymous id at once, so no later event
+  // carries the account's id.
   kGatesIdentity,
   // The Windows client's rule (PhiTelemetry::SetEnabled): off by default;
   // while off nothing is queued, nothing is taken and no spool is kept; a
@@ -159,16 +163,22 @@ class Kernel {
               int64_t unix_ms);
 
   // The user's consent switch; its effect depends on Options::consent_mode.
-  void SetConsent(bool enabled, int64_t now_ms);
+  // `new_anonymous_id` is used only when kGatesIdentity resets the
+  // identity (switched off while somebody is identified); the host passes
+  // a fresh one on every call so that it cannot be forgotten.
+  void SetConsent(bool enabled, int64_t now_ms, std::string new_anonymous_id);
 
   // Identifies the user as `distinct_id` (the rules of the Mac client's
   // Account.swift, PostHogIdentityResetPolicy): when another user is
   // identified, a Reset(`new_anonymous_id`) comes first; then an $identify
   // event is queued under `distinct_id`, carrying the anonymous id and
   // `set_properties` limited to Options::identity_set_keys (no $set when
-  // none remains), and later events go under `distinct_id`. In
-  // kGatesEvents without consent the identity changes but nothing is
-  // queued.
+  // none remains), and later events go under `distinct_id`. When
+  // `distinct_id` is already the current id: no reset and no second
+  // $identify, only a $set event with the limited `set_properties`, or
+  // nothing when none remains. In kGatesIdentity without consent: nothing
+  // at all. In kGatesEvents without consent the identity changes but
+  // nothing is queued.
   void Identify(std::string_view distinct_id,
                 const base::DictValue& set_properties,
                 std::string new_anonymous_id,
@@ -177,7 +187,10 @@ class Kernel {
   // nothing when nobody is. Events already queued keep their ids.
   void Reset(std::string new_anonymous_id);
 
-  // The next thing to do. While an upload is out, nothing.
+  // The next thing to do. While an upload is out, nothing: the host must
+  // report a result for every upload it was handed (a lost request is a
+  // failed one); until then the kernel waits, and nothing is lost: the
+  // events stay in the spool text.
   Step Poll(int64_t now_ms);
   // The result of the upload `upload_id`: `transport_ok` when a response
   // came, `status` its HTTP status. A result for another id is ignored.
