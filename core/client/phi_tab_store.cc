@@ -259,8 +259,10 @@ std::string PhiTabStore::AddPinned(const std::string& profile_id,
                                    const std::string& url,
                                    const std::string& favicon_base64,
                                    int favicon_width,
-                                   int favicon_height) {
+                                   int favicon_height,
+                                   const std::string& guid) {
   store::LocalStore::PinCreate in;
+  in.guid = guid;
   in.url = url;
   in.title = title;
   in.profile_id = profile_id;
@@ -316,14 +318,16 @@ std::string PhiTabStore::AddBookmark(const std::string& profile_id,
                                      const std::string& favicon_base64,
                                      int favicon_width,
                                      int favicon_height,
-                                     store::Source source) {
+                                     store::Source source,
+                                     const std::string& guid) {
   const std::optional<std::string> parent =
       ParentForStore(profile_id, space_id, parent_guid);
   if (folder) {
     return store_.CreateFolder(profile_id, space_id, parent, std::nullopt,
-                               title, std::string(), static_cast<int>(source));
+                               title, guid, static_cast<int>(source));
   }
   store::LocalStore::BookmarkCreate in;
+  in.guid = guid;
   in.profile_id = profile_id;
   in.space_id = space_id;
   in.parent_guid = parent;
@@ -357,7 +361,8 @@ bool PhiTabStore::SetRowSecondary(const std::string& guid,
                                   const std::string& title_b,
                                   const std::string& favicon_b_base64,
                                   int favicon_b_width,
-                                  int favicon_b_height) {
+                                  int favicon_b_height,
+                                  const std::string& partner_guid) {
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -406,6 +411,24 @@ bool PhiTabStore::SetRowSecondary(const std::string& guid,
   const std::string profile = t->profile_id.value_or(std::string());
   const std::string space = t->space_id.value_or(std::string());
   std::string layout = t->layout.value_or("vertical");
+  if (!partner_guid.empty() && partner_guid != guid &&
+      store_.FindTab(partner_guid)) {
+    // Only a row this call would have made: unlinked, in the same active
+    // collection, right after pane A. Anything else is refused below (the
+    // guid is taken).
+    const std::vector<const store::Tab*> pins =
+        store_.ActivePins(profile, space);
+    for (size_t i = 0; i + 1 < pins.size(); ++i) {
+      if (pins[i]->guid == guid && pins[i + 1]->guid == partner_guid &&
+          !pins[i + 1]->split_partner_guid) {
+        // Its content is this call's, as for a pair already linked.
+        bool ok = store_.UpdatePin(partner_guid, url_b, title_b);
+        store_.SetFavicon(partner_guid, /*pane_b=*/false, favicon,
+                          favicon_b_width, favicon_b_height);
+        return store_.SetPinSplitPair(guid, partner_guid, layout) && ok;
+      }
+    }
+  }
   for (const store::Tab* pin : store_.ActivePins(profile, space)) {
     ++position;
     if (pin->guid == guid) {
@@ -413,6 +436,7 @@ bool PhiTabStore::SetRowSecondary(const std::string& guid,
     }
   }
   store::LocalStore::PinCreate in;
+  in.guid = partner_guid;
   in.url = url_b;
   in.title = title_b;
   in.profile_id = profile;
