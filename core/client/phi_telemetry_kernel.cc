@@ -88,6 +88,25 @@ bool Writable(const base::DictValue& properties) {
   return base::WriteJson(body).has_value();
 }
 
+// Whether `text` has a UUID's shape: 36 characters, hex digits of either case
+// (RFC 9562 section 4: written in lower case, read in either) with dashes at
+// 8, 13, 18 and 23. The version and variant are not checked.
+bool UuidShaped(std::string_view text) {
+  if (text.size() != 36) {
+    return false;
+  }
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                     (c >= 'A' && c <= 'F');
+    if (dash ? c != '-' : !hex) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The analytics service's own events ($identify, $pageview, ...): never
 // recorded by a module (the Mac client's ChromiumAnalyticsRelay drops them).
 bool Reserved(std::string_view name) {
@@ -252,9 +271,10 @@ void Kernel::LoadSpool(std::string_view text) {
                             ? *distinct_id
                             : identity_.distinct_id;
     // A row written before events had ids, or by the Windows client, gets one
-    // now; the spool keeps it from then on.
+    // now; the spool keeps it from then on. So does a row whose id is not
+    // shaped as a UUID: sent on, it could cost the whole batch.
     const std::string* uuid = row->FindString("uuid");
-    event.uuid = uuid && !uuid->empty() ? *uuid : NewEventId();
+    event.uuid = uuid && UuidShaped(*uuid) ? *uuid : NewEventId();
     Enqueue(std::move(event));
   }
 }

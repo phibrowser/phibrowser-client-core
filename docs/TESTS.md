@@ -129,7 +129,13 @@ back during the pass and with a batch out at the opt-out. JSON is compared by va
 values compared.
 
 Not the Windows client's: each spool row also keeps the `distinct_id` it
-was recorded under (a Windows spool, which has none, still loads), and a
+was recorded under (a Windows spool, which has none, still loads) and the
+event's own id, `uuid`, which the host's generator gave it when it was
+recorded (or queued by an identification) and which the PostHog body sends
+as the row's top-level `uuid`, so that a batch sent again after an exit or a
+failure is the same body byte for byte and the service can drop the copy; a
+row without an id, or with one not shaped as a UUID, gets a new one when it is
+loaded and keeps it from then on; without a generator no id is written. A
 spool row whose `ts` is not a time between 1970 and 9999 reads as 0 (a
 timestamp outside that range is clamped to it). A batch that is out stays
 in the spool until its result, so the spool text is right at any moment and

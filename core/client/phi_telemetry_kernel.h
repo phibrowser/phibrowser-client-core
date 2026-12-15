@@ -151,8 +151,9 @@ class Kernel {
   // is applied again, then a row without an event name is skipped and one
   // with a "$" name other than $identify is refused (counted as dropped); a row
   // without a distinct_id (or with an empty one) takes the current one, and one
-  // without a "uuid" string (or with an empty one) a new event id. Text that is
-  // not a spool adds nothing. The host reads at most 8 MB of the file,
+  // without a "uuid" string shaped as a UUID (36 characters, hex of either
+  // case, dashes at 8, 13, 18 and 23) a new event id. Text that is not a spool
+  // adds nothing. The host reads at most 8 MB of the file,
   // as the Windows client does (ReadFileUtf8): a longer file is cut, is then no
   // JSON, and gives no rows.
   void LoadSpool(std::string_view text);
