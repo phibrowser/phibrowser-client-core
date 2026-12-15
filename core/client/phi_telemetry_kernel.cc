@@ -251,6 +251,10 @@ void Kernel::LoadSpool(std::string_view text) {
     event.distinct_id = distinct_id && !distinct_id->empty()
                             ? *distinct_id
                             : identity_.distinct_id;
+    // A row written before events had ids, or by the Windows client, gets one
+    // now; the spool keeps it from then on.
+    const std::string* uuid = row->FindString("uuid");
+    event.uuid = uuid && !uuid->empty() ? *uuid : NewEventId();
     Enqueue(std::move(event));
   }
 }
@@ -275,6 +279,7 @@ void Kernel::Record(std::string_view module,
   event.properties = Filter(module, name, properties);
   event.unix_ms = unix_ms;
   event.distinct_id = identity_.distinct_id;
+  event.uuid = NewEventId();
   Enqueue(std::move(event));
   wake_pending_ = true;
 }
@@ -295,6 +300,12 @@ std::optional<std::string> Kernel::BatchBody(size_t count) const {
       properties.Set("distinct_id", event.distinct_id);
       properties.Set("phi_module", event.module);
       row.Set("event", event.name);
+      // PostHog drops a copy of an event with the same uuid, name, distinct
+      // id and day: a batch sent again after an exit or a failure is not
+      // counted twice.
+      if (!event.uuid.empty()) {
+        row.Set("uuid", event.uuid);
+      }
       row.Set("properties", std::move(properties));
       row.Set("timestamp", Iso8601Utc(event.unix_ms));
     } else {
@@ -380,6 +391,7 @@ void Kernel::Identify(std::string_view distinct_id,
   }
   event.unix_ms = unix_ms;
   event.distinct_id = identity_.distinct_id;
+  event.uuid = NewEventId();
   Enqueue(std::move(event));
   wake_pending_ = true;
 }
@@ -494,6 +506,10 @@ void Kernel::OnUploadResult(int upload_id,
   deadline_ms_ = now + backoff_ms_;
 }
 
+std::string Kernel::NewEventId() const {
+  return options_.new_event_id ? options_.new_event_id() : std::string();
+}
+
 bool Kernel::Accepting() const {
   return options_.consent_mode == ConsentMode::kGatesIdentity || consent_;
 }
@@ -511,9 +527,9 @@ void Kernel::DropFront(size_t events) {
 
 std::string Kernel::SpoolText() const {
   // Windows: WriteSpool. The spool is the generic envelope, never a vendor's
-  // wire shape; each row also keeps the id it was recorded under. In
-  // kGatesEvents it exists only under consent: a final pass's remainder is
-  // never written down.
+  // wire shape; each row also keeps the id it was recorded under and its own
+  // event id. In kGatesEvents it exists only under consent: a final pass's
+  // remainder is never written down.
   if (queue_.empty() || !Accepting()) {
     return std::string();
   }
@@ -521,6 +537,9 @@ std::string Kernel::SpoolText() const {
   for (const Event& event : queue_) {
     base::DictValue row = GenericRow(event);
     row.Set("distinct_id", event.distinct_id);
+    if (!event.uuid.empty()) {
+      row.Set("uuid", event.uuid);
+    }
     rows.Append(std::move(row));
   }
   base::DictValue body;

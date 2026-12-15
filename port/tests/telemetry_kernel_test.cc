@@ -9,6 +9,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -147,8 +149,18 @@ telemetry::Config TestConfig(std::string format) {
   return config;
 }
 
+// Event ids "<prefix>1", "<prefix>2", ... in the order they are asked for: the
+// host's generator stood in for, so that every id in a test is known.
+std::function<std::string()> CountingIds(std::string prefix) {
+  auto count = std::make_shared<int>(0);
+  return [prefix = std::move(prefix), count] {
+    return prefix + std::to_string(++*count);
+  };
+}
+
 telemetry::Options TestOptions() {
   telemetry::Options options;
+  options.new_event_id = CountingIds("ev-");
   options.allowed["app"] = {"from_background", "version"};
   options.allowed["bookmarks"] = {};
   options.consent_mode = telemetry::ConsentMode::kGatesIdentity;
@@ -272,13 +284,16 @@ void TestRecordFilters() {
                 kT0 + 1);
   kernel.Record("bookmarks", "Bookmark Added", Dict(R"({"c": 3})"), kT0 + 2);
   EXPECT_JSON(kernel.SpoolText(), R"({"batch": [
-      {"module": "app", "event": "Application Opened", "ts": 1765526400000,
+      {"module": "app", "event": "Application Opened", "uuid": "ev-1",
+       "ts": 1765526400000,
        "distinct_id": "anon-1",
        "properties": {"from_background": false,
                       "version": {"major": 1, "parts": [1, "b"]}}},
-      {"module": "unknown_module", "event": "Something", "ts": 1765526400001,
+      {"module": "unknown_module", "event": "Something", "uuid": "ev-2",
+       "ts": 1765526400001,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "bookmarks", "event": "Bookmark Added", "ts": 1765526400002,
+      {"module": "bookmarks", "event": "Bookmark Added", "uuid": "ev-3",
+       "ts": 1765526400002,
        "distinct_id": "anon-1", "properties": {}}]})");
   EXPECT_COUNT(kernel.stats().scrubbed, 2);
   EXPECT_COUNT(kernel.stats().queued, 3);
@@ -354,19 +369,19 @@ void TestSpoolRoundTrip() {
       {"module": "app", "event": "BeforeEpoch", "ts": -1},
       {"module": "app", "event": "$pageview", "ts": 1765526400005}]})");
   EXPECT_JSON(edited.SpoolText(), R"({"batch": [
-      {"module": "app", "event": "Kept", "ts": 1765526400001,
+      {"module": "app", "event": "Kept", "uuid": "ev-1", "ts": 1765526400001,
        "distinct_id": "sub-9", "properties": {"version": "2"}},
-      {"module": "app", "event": "Windows", "ts": 1765526400002,
+      {"module": "app", "event": "Windows", "uuid": "ev-2", "ts": 1765526400002,
        "distinct_id": "anon-1", "properties": {"version": "3"}},
-      {"module": "app", "event": "Odd", "ts": 1765526400003,
+      {"module": "app", "event": "Odd", "uuid": "ev-3", "ts": 1765526400003,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "", "event": "NoModule", "ts": 0.0,
+      {"module": "", "event": "NoModule", "uuid": "ev-4", "ts": 0.0,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "app", "event": "EmptyId", "ts": 1765526400004,
+      {"module": "app", "event": "EmptyId", "uuid": "ev-5", "ts": 1765526400004,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "app", "event": "FarTs", "ts": 0.0,
+      {"module": "app", "event": "FarTs", "uuid": "ev-6", "ts": 0.0,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "app", "event": "BeforeEpoch", "ts": 0.0,
+      {"module": "app", "event": "BeforeEpoch", "uuid": "ev-7", "ts": 0.0,
        "distinct_id": "anon-1", "properties": {}}]})");
   // "url" of the nameless row too (Windows: LoadSpool scrubs, then skips).
   EXPECT_COUNT(edited.stats().scrubbed, 3);
@@ -430,13 +445,16 @@ void TestBatchBody() {
                 1709210096789);
   kernel.Record("app", "Fourth", base::DictValue(), 1798761599999);
   EXPECT_JSON(Body(kernel, 0), R"({"api_key": "test-key-1", "batch": [
-      {"event": "Earlier", "timestamp": "2000-03-01T00:00:00.001Z",
+      {"event": "Earlier", "uuid": "ev-1",
+       "timestamp": "2000-03-01T00:00:00.001Z",
        "properties": {"$lib": "test-lib", "$os": "Linux",
                       "distinct_id": "sub-9", "phi_module": "app"}},
-      {"event": "Epoch", "timestamp": "1970-01-01T00:00:00.000Z",
+      {"event": "Epoch", "uuid": "ev-2",
+       "timestamp": "1970-01-01T00:00:00.000Z",
        "properties": {"$lib": "test-lib", "$os": "Linux", "version": "1.2",
                       "distinct_id": "anon-1", "phi_module": "app"}},
-      {"event": "Order", "timestamp": "2024-02-29T12:34:56.789Z",
+      {"event": "Order", "uuid": "ev-3",
+       "timestamp": "2024-02-29T12:34:56.789Z",
        "properties": {"$lib": "test-lib", "$os": "Own", "n": 2,
                       "distinct_id": "anon-1", "phi_module": "order"}}]})");
   // The upload is still out: the queue keeps all four.
@@ -446,7 +464,7 @@ void TestBatchBody() {
                          base::DictValue(), Anonymous("anon-1"), 0);
   last.Record("bookmarks", "Last", base::DictValue(), 1798761599999);
   EXPECT_JSON(Body(last, 0), R"({"api_key": "test-key-1", "batch": [
-      {"event": "Last", "timestamp": "2026-12-31T23:59:59.999Z",
+      {"event": "Last", "uuid": "ev-1", "timestamp": "2026-12-31T23:59:59.999Z",
        "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}}]})");
 
   telemetry::Kernel generic = MakeKernel("");
@@ -471,9 +489,11 @@ void TestBatchBody() {
   clamped.Record("bookmarks", "Before", base::DictValue(), -5);
   clamped.Record("bookmarks", "After", base::DictValue(), 253402300800000);
   EXPECT_JSON(Body(clamped, 0), R"({"api_key": "test-key-1", "batch": [
-      {"event": "Before", "timestamp": "1970-01-01T00:00:00.000Z",
+      {"event": "Before", "uuid": "ev-1",
+       "timestamp": "1970-01-01T00:00:00.000Z",
        "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}},
-      {"event": "After", "timestamp": "9999-12-31T23:59:59.999Z",
+      {"event": "After", "uuid": "ev-2",
+       "timestamp": "9999-12-31T23:59:59.999Z",
        "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}}]})");
 }
 
@@ -859,22 +879,27 @@ void TestIdentity() {
   kernel.Record("bookmarks", "$pageview", base::DictValue(), kT0 + 3);
   EXPECT_COUNT(kernel.stats().dropped, 1);
   EXPECT_JSON(kernel.SpoolText(), R"({"batch": [
-      {"module": "bookmarks", "event": "Before", "ts": 1765526400000,
+      {"module": "bookmarks", "event": "Before", "uuid": "ev-1",
+       "ts": 1765526400000,
        "distinct_id": "anon-1", "properties": {}},
-      {"module": "", "event": "$identify", "ts": 1765526400001,
+      {"module": "", "event": "$identify", "uuid": "ev-2", "ts": 1765526400001,
        "distinct_id": "sub-1",
        "properties": {"$anon_distinct_id": "anon-1",
                       "$set": {"chromium_metrics_client_id": "cid"}}},
-      {"module": "bookmarks", "event": "After", "ts": 1765526400002,
+      {"module": "bookmarks", "event": "After", "uuid": "ev-3",
+       "ts": 1765526400002,
        "distinct_id": "sub-1", "properties": {}}]})");
   EXPECT_JSON(Body(kernel, 0), R"({"api_key": "test-key-1", "batch": [
-      {"event": "Before", "timestamp": "2025-12-12T08:00:00.000Z",
+      {"event": "Before", "uuid": "ev-1",
+       "timestamp": "2025-12-12T08:00:00.000Z",
        "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}},
-      {"event": "$identify", "timestamp": "2025-12-12T08:00:00.001Z",
+      {"event": "$identify", "uuid": "ev-2",
+       "timestamp": "2025-12-12T08:00:00.001Z",
        "properties": {"$anon_distinct_id": "anon-1",
                       "$set": {"chromium_metrics_client_id": "cid"},
                       "distinct_id": "sub-1", "phi_module": ""}},
-      {"event": "After", "timestamp": "2025-12-12T08:00:00.002Z",
+      {"event": "After", "uuid": "ev-3",
+       "timestamp": "2025-12-12T08:00:00.002Z",
        "properties": {"distinct_id": "sub-1", "phi_module": "bookmarks"}}]})");
 
   // The same user again: no reset and no second $identify; with nothing
@@ -904,12 +929,12 @@ void TestIdentity() {
   EXPECT_TRUE(rows && rows->size() == 5 && rows->back().is_dict());
   if (rows && rows->size() == 5 && rows->back().is_dict()) {
     EXPECT_JSON(base::WriteJson((*rows)[3]).value_or(""),
-                R"({"module": "", "event": "$set",
+                R"({"module": "", "event": "$set", "uuid": "ev-4",
                     "ts": 1765526400004, "distinct_id": "sub-1",
                     "properties": {"$set": {
                         "chromium_metrics_client_id": "cid2"}}})");
     EXPECT_JSON(base::WriteJson(rows->back()).value_or(""),
-                R"({"module": "", "event": "$identify",
+                R"({"module": "", "event": "$identify", "uuid": "ev-5",
                     "ts": 1765526400005, "distinct_id": "sub-2",
                     "properties": {"$anon_distinct_id": "anon-4"}})");
   }
@@ -939,10 +964,12 @@ void TestIdentity() {
        "properties": {"$anon_distinct_id": "anon-1",
                       "$set": {"chromium_metrics_client_id": "cid2"}}}]})");
   EXPECT_JSON(reloaded.SpoolText(), R"({"batch": [
-      {"module": "", "event": "$identify", "ts": 1.0, "distinct_id": "sub-1",
+      {"module": "", "event": "$identify", "uuid": "ev-1",
+       "ts": 1.0, "distinct_id": "sub-1",
        "properties": {"$anon_distinct_id": "anon-1",
                       "$set": {"chromium_metrics_client_id": "cid"}}},
-      {"module": "", "event": "$set", "ts": 2.0, "distinct_id": "sub-1",
+      {"module": "", "event": "$set", "uuid": "ev-2",
+       "ts": 2.0, "distinct_id": "sub-1",
        "properties": {"$set": {"chromium_metrics_client_id": "cid2"}}}]})");
   EXPECT_COUNT(reloaded.stats().scrubbed, 3);
   EXPECT_COUNT(reloaded.stats().dropped, 0);
@@ -1041,11 +1068,13 @@ void TestConsentGatesIdentityResets() {
   kernel.Identify("sub-1", base::DictValue(), "anon-10", kT0 + 2);
   EXPECT_EQ(kernel.identity().distinct_id, "anon-9");
   EXPECT_JSON(kernel.SpoolText(), R"({"batch": [
-      {"module": "", "event": "$identify", "ts": 1765526400000,
+      {"module": "", "event": "$identify", "uuid": "ev-1", "ts": 1765526400000,
        "distinct_id": "sub-1", "properties": {"$anon_distinct_id": "anon-1"}},
-      {"module": "bookmarks", "event": "Under", "ts": 1765526400000,
+      {"module": "bookmarks", "event": "Under", "uuid": "ev-2",
+       "ts": 1765526400000,
        "distinct_id": "sub-1", "properties": {}},
       {"module": "bookmarks", "event": "metrics_reporting_changed",
+       "uuid": "ev-3",
        "ts": 1765526400001, "distinct_id": "anon-9", "properties": {}}]})");
   // Off again while anonymous: nothing changes.
   kernel.MarkIdentitySaved();
@@ -1151,6 +1180,93 @@ void TestDrainEdges() {
 
 }  // namespace
 
+// The analytics service de-duplicates events that share the uuid, the event
+// name, the distinct id and the UTC day of the timestamp, and asks for one id
+// per event, the same one on every retry (PostHog's documentation, "Events":
+// event deduplication; "Capture API": event uuids). An event therefore gets
+// its id once, when it is recorded, keeps it in the spool, and is sent with it
+// as the row's top-level "uuid" (where the SDKs put it on /batch/).
+void TestEventIds() {
+  telemetry::Kernel kernel = IdentityModeKernel(0);
+  kernel.Record("app", "A", Dict(R"({"version": "1.2"})"), kT0);
+  kernel.Record("bookmarks", "B", base::DictValue(), kT0 + 1);
+  const std::string first = Body(kernel, 0);
+  EXPECT_JSON(first, R"({"api_key": "test-key-1", "batch": [
+      {"event": "A", "uuid": "ev-1", "timestamp": "2025-12-12T08:00:00.000Z",
+       "properties": {"version": "1.2", "distinct_id": "anon-1",
+                      "phi_module": "app"}},
+      {"event": "B", "uuid": "ev-2", "timestamp": "2025-12-12T08:00:00.001Z",
+       "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}}]})");
+  // A failed request is retried with the same body, byte for byte.
+  kernel.OnUploadResult(1, false, 0, 0);
+  EXPECT_EQ(Body(kernel, 5000), first);
+
+  // The spool keeps each id: written while the upload is out (the exit
+  // write), loaded by the next run (its own generator is not asked), and sent
+  // again under the same ids, the same body byte for byte.
+  const std::string spool = kernel.SpoolText();
+  EXPECT_JSON(spool, R"({"batch": [
+      {"module": "app", "event": "A", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": "ev-1",
+       "properties": {"version": "1.2"}},
+      {"module": "bookmarks", "event": "B", "ts": 1765526400001,
+       "distinct_id": "anon-1", "uuid": "ev-2", "properties": {}}]})");
+  telemetry::Options options = TestOptions();
+  options.consent_mode = telemetry::ConsentMode::kGatesIdentity;
+  options.new_event_id = CountingIds("next-");
+  telemetry::Kernel next(TestConfig("posthog"), std::move(options),
+                         base::DictValue(), Anonymous("anon-1"), 0);
+  next.LoadSpool(spool);
+  EXPECT_JSON(next.SpoolText(), spool);
+  EXPECT_EQ(Body(next, 30000), first);
+  // A new event of that run takes the run's own next id.
+  next.Record("bookmarks", "C", base::DictValue(), kT0 + 2);
+  next.OnUploadResult(1, true, 200, 30000);
+  EXPECT_JSON(Body(next, 30000), R"({"api_key": "test-key-1", "batch": [
+      {"event": "C", "uuid": "next-1", "timestamp": "2025-12-12T08:00:00.002Z",
+       "properties": {"distinct_id": "anon-1", "phi_module": "bookmarks"}}]})");
+
+  // A row without an id (a spool written before ids, or by the Windows
+  // client), with an empty one or with one that is not a string gets one when
+  // it is loaded, and keeps it over a second write and load.
+  telemetry::Options old_options = TestOptions();
+  old_options.new_event_id = CountingIds("old-");
+  telemetry::Kernel old(TestConfig("posthog"), std::move(old_options),
+                        base::DictValue(), Anonymous("anon-1"), 0);
+  old.LoadSpool(R"({"batch": [
+      {"module": "app", "event": "NoId", "ts": 1765526400000,
+       "distinct_id": "anon-1"},
+      {"module": "app", "event": "EmptyId", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": ""},
+      {"module": "app", "event": "NumberId", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": 7}]})");
+  const std::string given = old.SpoolText();
+  EXPECT_JSON(given, R"({"batch": [
+      {"module": "app", "event": "NoId", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": "old-1", "properties": {}},
+      {"module": "app", "event": "EmptyId", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": "old-2", "properties": {}},
+      {"module": "app", "event": "NumberId", "ts": 1765526400000,
+       "distinct_id": "anon-1", "uuid": "old-3", "properties": {}}]})");
+  telemetry::Kernel again = IdentityModeKernel(0);
+  again.LoadSpool(given);
+  EXPECT_JSON(again.SpoolText(), given);
+
+  // The kernel's own events ($identify, $set) get theirs the same way.
+  telemetry::Kernel identity = IdentityModeKernel(0);
+  identity.SetConsent(true, 0, "anon-unused");
+  identity.Identify("sub-1", base::DictValue(), "anon-2", kT0);
+  std::optional<base::DictValue> body =
+      base::JSONReader::ReadDict(Body(identity, 0), base::JSON_PARSE_RFC);
+  const base::ListValue* rows = body ? body->FindList("batch") : nullptr;
+  EXPECT_TRUE(rows && rows->size() == 1 && rows->front().is_dict());
+  if (rows && rows->size() == 1 && rows->front().is_dict()) {
+    EXPECT_EQ(EventName(rows->front().GetDict()), "$identify");
+    const std::string* uuid = rows->front().GetDict().FindString("uuid");
+    EXPECT_EQ(uuid ? *uuid : "<none>", "ev-1");
+  }
+}
+
 int main() {
   TestParseConfig();
   TestEndpointAllowed();
@@ -1177,6 +1293,7 @@ int main() {
   TestConsentGatesIdentityResets();
   TestConsentGatesEventsIdentity();
   TestDrainEdges();
+  TestEventIds();
   if (g_failures != 0) {
     std::fprintf(stderr, "telemetry_kernel_test: %d of %d checks failed\n",
                  g_failures, g_checks);

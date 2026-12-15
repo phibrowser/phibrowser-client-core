@@ -89,6 +89,12 @@ struct Options {
       allowed;
   // The person properties an $identify event may set ($set).
   std::set<std::string, std::less<>> identity_set_keys;
+  // A fresh id for one event (UUID text; the analytics service prefers a
+  // UUIDv7): asked once per event when it is recorded or queued by Identify,
+  // and for a spool row that has none. The event keeps it in the spool and is
+  // sent with it every time, so that the service can drop a copy of a resent
+  // event. Unset, or returning "", the event has no id.
+  std::function<std::string()> new_event_id;
 };
 
 // The id events are sent under. While nobody is identified the two are the
@@ -144,17 +150,18 @@ class Kernel {
   // SpoolText() wrote it, or the Windows client's spool). Today's allow-list
   // is applied again, then a row without an event name is skipped and one
   // with a "$" name other than $identify is refused (counted as dropped); a row
-  // without a distinct_id (or with an empty one) takes the current one. Text
-  // that is not a spool adds nothing. The host reads at most 8 MB of the file,
+  // without a distinct_id (or with an empty one) takes the current one, and one
+  // without a "uuid" string (or with an empty one) a new event id. Text that is
+  // not a spool adds nothing. The host reads at most 8 MB of the file,
   // as the Windows client does (ReadFileUtf8): a longer file is cut, is then no
   // JSON, and gives no rows.
   void LoadSpool(std::string_view text);
 
-  // Queues one event, stamped with the current distinct_id, and asks for a
-  // pass at the next Poll. In kGatesEvents without consent it is dropped
-  // and not counted (the Windows client's RecordEvent). A name that starts
-  // with "$" is refused (those
-  // are the analytics service's own events), and so are properties that
+  // Queues one event, stamped with the current distinct_id and a new event id,
+  // and asks for a pass at the next Poll. In kGatesEvents without consent it
+  // is dropped and not counted (the Windows client's RecordEvent). A name that
+  // starts with "$" is refused (those are the analytics service's own
+  // events), and so are properties that
   // cannot be written as JSON (a binary value, nesting past the writer's
   // limit): both counted as dropped.
   void Record(std::string_view module,
@@ -200,8 +207,8 @@ class Kernel {
                       int64_t now_ms);
 
   // What the spool file should hold now: the queue in the generic envelope
-  // with each event's distinct_id, an upload that is out included. "" means
-  // no spool file should exist: nothing is queued, or (kGatesEvents) the
+  // with each event's distinct_id and id, an upload that is out included. ""
+  // means no spool file should exist: nothing is queued, or (kGatesEvents) the
   // user has not consented. The queue holds only events that can be
   // written, so "" never stands for a failed write.
   std::string SpoolText() const;
@@ -222,6 +229,9 @@ class Kernel {
     base::DictValue properties;
     int64_t unix_ms = 0;
     std::string distinct_id;
+    // The event's own id, sent as "uuid": made once by Options::new_event_id
+    // and never changed; "" when the host gives none.
+    std::string uuid;
   };
 
   // One row of the generic envelope: module, event, ts, properties.
@@ -233,6 +243,8 @@ class Kernel {
                          const base::DictValue& properties);
   // Events are queued only while this holds (kGatesEvents: consent).
   bool Accepting() const;
+  // A new event id from Options::new_event_id; "" when it is unset.
+  std::string NewEventId() const;
   void Enqueue(Event event);
   // The request body for the first `count` events of the queue, in the
   // PostHog /batch/ shape when the format is "posthog", else in the generic
