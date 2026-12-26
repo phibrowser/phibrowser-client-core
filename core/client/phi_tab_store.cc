@@ -4,6 +4,7 @@
 #include "client/phi_tab_store.h"
 
 #include <climits>
+#include <algorithm>
 
 #include "base/base64.h"
 #include "base/json/json_reader.h"
@@ -143,6 +144,7 @@ PhiTabStore::~PhiTabStore() = default;
 bool PhiTabStore::SetPinScope(PhiPinScope scope,
                               const std::string& preferred_profile_id,
                               const std::string& preferred_space_id) {
+  if (Routed()) return false;
   return store_.ChangePinScope(scope, preferred_profile_id,
                                preferred_space_id);
 }
@@ -243,6 +245,7 @@ PhiRow PhiTabStore::CellFromBookmark(const store::Tab& t,
 std::vector<PhiRow> PhiTabStore::PinnedFor(const std::string& profile_id,
                                            const std::string& space_id,
                                            PhiFaviconForm favicons) const {
+  if (Routed()) return reader_->Pins(profile_id, space_id);
   std::vector<PhiRow> out;
   int index = 0;
   for (const store::LocalStore::PinUnit& unit :
@@ -261,6 +264,7 @@ std::string PhiTabStore::AddPinned(const std::string& profile_id,
                                    int favicon_width,
                                    int favicon_height,
                                    const std::string& guid) {
+  if (Routed()) return {};
   store::LocalStore::PinCreate in;
   in.guid = guid;
   in.url = url;
@@ -278,6 +282,11 @@ std::vector<PhiRow> PhiTabStore::BookmarksFor(
     const std::string& space_id,
     const std::string& parent_guid,
     PhiFaviconForm favicons) const {
+  if (Routed()) {
+    auto rows=reader_->Bookmarks(profile_id,space_id);
+    std::erase_if(rows,[&](const PhiRow& row){return row.parent_guid!=parent_guid;});
+    return rows;
+  }
   const std::string parent =
       parent_guid.empty() ? store_.ExistingBookmarkRoot(profile_id, space_id)
                           : parent_guid;
@@ -298,6 +307,7 @@ std::vector<PhiRow> PhiTabStore::BookmarkTree(
     const std::string& profile_id,
     const std::string& space_id,
     PhiFaviconForm favicons) const {
+  if (Routed()) return reader_->Bookmarks(profile_id, space_id);
   std::vector<PhiRow> out;
   for (const auto& [guid, t] : store_.tabs()) {
     if (t.is_bookmark_kind() && t.profile_id == profile_id &&
@@ -320,6 +330,7 @@ std::string PhiTabStore::AddBookmark(const std::string& profile_id,
                                      int favicon_height,
                                      store::Source source,
                                      const std::string& guid) {
+  if (Routed()) return {};
   const std::optional<std::string> parent =
       ParentForStore(profile_id, space_id, parent_guid);
   if (folder) {
@@ -341,6 +352,7 @@ std::string PhiTabStore::AddBookmark(const std::string& profile_id,
 }
 
 bool PhiTabStore::Remove(const std::string& guid) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -352,6 +364,7 @@ bool PhiTabStore::Remove(const std::string& guid) {
 }
 
 bool PhiTabStore::Contains(const std::string& guid) const {
+  if (Routed()) return reader_->Find(guid).has_value();
   const store::Tab* t = store_.FindTab(guid);
   return t && !store_.IsBookmarkRoot(guid);
 }
@@ -363,6 +376,7 @@ bool PhiTabStore::SetRowSecondary(const std::string& guid,
                                   int favicon_b_width,
                                   int favicon_b_height,
                                   const std::string& partner_guid) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -452,6 +466,7 @@ bool PhiTabStore::SetRowSecondary(const std::string& guid,
 bool PhiTabStore::SetRowExtraPanes(
     const std::string& guid,
     const std::vector<PhiRow::ExtraPane>& panes) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -472,6 +487,7 @@ bool PhiTabStore::SetRowExtraPanes(
 }
 
 bool PhiTabStore::RenameRow(const std::string& guid, const std::string& title) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -487,6 +503,7 @@ bool PhiTabStore::RenameRow(const std::string& guid, const std::string& title) {
 }
 
 bool PhiTabStore::SetRowIcon(const std::string& guid, const std::string& icon) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -510,6 +527,7 @@ bool PhiTabStore::SetRowIcon(const std::string& guid, const std::string& icon) {
 
 bool PhiTabStore::SetRowLayout(const std::string& guid,
                                const std::string& layout) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -527,6 +545,7 @@ bool PhiTabStore::SetRowLayout(const std::string& guid,
 }
 
 std::string PhiTabStore::SwapPanes(const std::string& guid) {
+  if (Routed()) return {};
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return std::string();
@@ -545,15 +564,18 @@ std::string PhiTabStore::SwapPanes(const std::string& guid) {
 }
 
 bool PhiTabStore::RemoveForSpace(const std::string& space_id) {
+  if (Routed()) return false;
   return store_.DeleteSpaceCascade(space_id, /*user_intent=*/true);
 }
 
 bool PhiTabStore::RehomeSpace(const std::string& space_id,
                               const std::string& profile_id) {
+  if (Routed()) return false;
   return store_.ChangeSpaceProfile(space_id, profile_id);
 }
 
 bool PhiTabStore::Reorder(const std::string& guid, int new_index) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
@@ -566,6 +588,7 @@ bool PhiTabStore::Reorder(const std::string& guid, int new_index) {
 }
 
 std::optional<PhiRow> PhiTabStore::Find(const std::string& guid) const {
+  if (Routed()) return reader_->Find(guid);
   const store::Tab* t = store_.FindTab(guid);
   if (!t || store_.IsBookmarkRoot(guid)) {
     return std::nullopt;
@@ -589,6 +612,7 @@ std::optional<PhiRow> PhiTabStore::Find(const std::string& guid) const {
 }
 
 bool PhiTabStore::SetRowUrl(const std::string& guid, const std::string& url) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t || url.empty() || t->type == store::RowType::kBookmarkFolder) {
     return false;
@@ -610,6 +634,7 @@ bool PhiTabStore::SetRowUrl(const std::string& guid, const std::string& url) {
 bool PhiTabStore::Move(const std::string& guid,
                        const std::string& new_parent,
                        int new_index) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t || !t->is_bookmark_kind()) {
     return false;
@@ -634,6 +659,7 @@ bool PhiTabStore::SetFavicon(const std::string& guid,
                              const std::string& favicon_base64,
                              int width,
                              int height) {
+  if (Routed()) return false;
   const store::Tab* t = store_.FindTab(guid);
   if (!t) {
     return false;
