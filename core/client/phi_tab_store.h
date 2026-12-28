@@ -92,7 +92,20 @@ class PhiTabStore {
   PhiTabStore(const PhiTabStore&) = delete;
   PhiTabStore& operator=(const PhiTabStore&) = delete;
 
-  PhiPinScope pin_scope() const { return store_.pin_scope(); }
+  // Optional account-owned reader. It stays bound during loading/retirement;
+  // once routed, unsupported synchronous mutations fail instead of falling
+  // through to the legacy writer. Async core work completes at the UI owner.
+  class Reader {
+   public:
+    virtual ~Reader()=default;
+    virtual bool Routed() const=0;
+    virtual PhiPinScope Scope() const=0;
+    virtual std::vector<PhiRow> Pins(const std::string&,const std::string&) const=0;
+    virtual std::vector<PhiRow> Bookmarks(const std::string&,const std::string&) const=0;
+    virtual std::optional<PhiRow> Find(const std::string&) const=0;
+  };
+  void BindReader(Reader* reader) { reader_=reader; }
+  PhiPinScope pin_scope() const { return Routed() ? reader_->Scope() : store_.pin_scope(); }
   // The Mac's changePinnedTabScope; `preferred_*` name the window the change
   // came from, whose collection's order wins where collections merge.
   bool SetPinScope(PhiPinScope scope,
@@ -204,6 +217,8 @@ class PhiTabStore {
                                             const std::string& space_id,
                                             const std::string& parent) const;
 
+  bool Routed() const { return reader_ && reader_->Routed(); }
+  RAW_PTR_EXCLUSION Reader* reader_ = nullptr;
   RAW_PTR_EXCLUSION store::LocalStore& store_;
 };
 
